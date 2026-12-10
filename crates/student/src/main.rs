@@ -68,6 +68,13 @@ fn home_dir(sub: &str) -> PathBuf {
         .join("LanLab")
 }
 
+/// Screen capture, input and locking need Xorg; GNOME on Wayland only shows the agent its own windows.
+fn wayland() -> bool {
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    cfg!(target_os = "linux")
+        && (std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland")) || (set("WAYLAND_DISPLAY") && !set("DISPLAY")))
+}
+
 fn bytes(v: &Value) -> Vec<u8> {
     v.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|x| x as u8).collect()
 }
@@ -156,6 +163,9 @@ fn on_state(app: &AppHandle, state: Value) {
         }
         if let Some(t) = app.tray_by_id("tray") {
             t.set_tooltip(Some(format!("LanLab Student - connected to {}", teacher["name"].as_str().unwrap_or("teacher")))).ok();
+        }
+        if wayland() {
+            st.send(json!({"t": "warn", "what": "wayland"}), vec![]).ok();
         }
     }
     app.emit("teacher", &teacher).ok();
@@ -333,6 +343,12 @@ async fn svc_cfg_set(app: AppHandle, admin: String, patch: Value) -> Res<()> {
 #[tauri::command]
 async fn check_admin(app: AppHandle, password: String) -> Res<bool> {
     Ok(req(&app, json!({"t": "svc_check_admin", "password": password}), 10).await?["ok"] == true)
+}
+
+/// True on a Linux Wayland session (the UI shows a one-time notice).
+#[tauri::command]
+fn is_wayland() -> bool {
+    wayland()
 }
 
 #[tauri::command]
@@ -576,7 +592,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            svc_state, svc_rooms, svc_pair, svc_unpair, svc_cfg_set, check_admin, teacher, emit, upload, rec_start, rec_stop, rec_level, download, list_study,
+            svc_state, svc_rooms, svc_pair, svc_unpair, svc_cfg_set, check_admin, is_wayland, teacher, emit, upload, rec_start, rec_stop, rec_level, download, list_study,
             clear_study, open_path, window_mode, quit
         ])
         .run(tauri::generate_context!())

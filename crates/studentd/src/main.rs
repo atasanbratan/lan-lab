@@ -305,7 +305,7 @@ async fn on_teacher(svc: &Arc<Svc>, f: net::Frame) {
                 false
             }
             "power_timeouts" => {
-                sys::set_power_timeouts(m["monitorOff"].as_u64().unwrap_or(0) as u32, m["standby"].as_u64().unwrap_or(0) as u32)?;
+                power_timeouts(svc, m["monitorOff"].as_u64().unwrap_or(0) as u32, m["standby"].as_u64().unwrap_or(0) as u32)?;
                 false
             }
             "update" => bail!("not implemented"),
@@ -324,7 +324,7 @@ async fn on_teacher(svc: &Arc<Svc>, f: net::Frame) {
     // the remote-settings dialog bundles power timeouts with user-level settings
     if t == "settings" {
         if let (Some(a), Some(b)) = (m["monitorOff"].as_u64(), m["standby"].as_u64()) {
-            if let Err(e) = sys::set_power_timeouts(a as u32, b as u32) {
+            if let Err(e) = power_timeouts(svc, a as u32, b as u32) {
                 svc.send_teacher(json!({"t": "err", "what": t, "error": e.to_string()}));
             }
         }
@@ -350,12 +350,32 @@ fn power(action: &str, force: bool, user: &str) -> Result<()> {
         #[cfg(windows)]
         return win::logoff_console();
         #[cfg(unix)]
-        if !user.is_empty() {
+        {
+            ensure!(!user.is_empty(), "no student is logged in");
             return sys::run("loginctl", &["terminate-user", user]);
         }
     }
     let _ = user;
     sys::power(action, force)
+}
+
+/// On Linux these are GNOME settings of the logged-in student, so gsettings runs as that user on their session bus.
+fn power_timeouts(svc: &Svc, monitor_min: u32, standby_min: u32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let user = svc.agent_user();
+        ensure!(!user.is_empty(), "no student is logged in");
+        let script = r#"DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" exec gsettings set "$1" "$2" "$3""#;
+        for (schema, key, val) in sys::power_timeout_settings(monitor_min, standby_min) {
+            sys::run("runuser", &["-u", &user, "--", "sh", "-c", script, "sh", schema, key, &val])?;
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let _ = svc;
+        sys::set_power_timeouts(monitor_min, standby_min)
+    }
 }
 
 // ---------------- IPC with the agent ----------------
