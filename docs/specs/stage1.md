@@ -24,7 +24,7 @@ u32 BE ciphertext_len | ciphertext
 ciphertext = ChaCha20-Poly1305(key_dir, nonce = u64 LE counter || 4 zero bytes, plaintext = old frame bytes)
 old frame bytes = u32 BE json_len | u32 BE bin_len | json | bin      (exactly what net::write_frame writes)
 ```
-* Keys: HKDF-SHA256, `salt = nonce_s + nonce_t` (the two hex strings concatenated, as bytes), `ikm = classroom key bytes`,
+* Keys: HKDF-SHA256, `salt = nonce_s + nonce_t` (the two hex strings concatenated, as bytes), `ikm = the classroom key string as UTF-8 bytes (the 64 hex chars, not decoded)`,
   info `"lanlab/2 t->s"` (teacher→student) and `"lanlab/2 s->t"` (student→teacher), 32 bytes each.
 * Counter starts at 0 per direction and increments per frame. A frame that fails to decrypt, arrives out of order,
   or exceeds `8 + net::MAX_JSON + net::MAX_BIN + 16` bytes is an error (the connection must be dropped).

@@ -5,6 +5,7 @@
 //! chunks, screenshots, recordings) rides in the binary part.
 
 use anyhow::{ensure, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -31,19 +32,38 @@ pub async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> Result<Frame> {
     r.read_exact(&mut j).await?;
     let mut bin = vec![0; bl];
     r.read_exact(&mut bin).await?;
-    let msg: Value = serde_json::from_slice(&j)?;
-    ensure!(msg.get("t").and_then(Value::as_str).is_some(), "message without type");
-    Ok(Frame { msg, bin })
+    Ok(Frame { msg: parse_msg(&j)?, bin })
 }
 
-pub async fn write_frame<W: AsyncWriteExt + Unpin>(w: &mut W, msg: &Value, bin: &[u8]) -> Result<()> {
+fn parse_msg(j: &[u8]) -> Result<Value> {
+    let msg: Value = serde_json::from_slice(j)?;
+    ensure!(msg.get("t").and_then(Value::as_str).is_some(), "message without type");
+    Ok(msg)
+}
+
+/// One whole frame in memory, with the same checks as [`read_frame`].
+pub fn decode_frame(b: &[u8]) -> Result<Frame> {
+    ensure!(b.len() >= 8, "short frame");
+    let jl = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+    let bl = u32::from_be_bytes([b[4], b[5], b[6], b[7]]) as usize;
+    ensure!(jl <= MAX_JSON && bl <= MAX_BIN, "frame too large");
+    ensure!(b.len() == 8 + jl + bl, "frame length mismatch");
+    Ok(Frame { msg: parse_msg(&b[8..8 + jl])?, bin: b[8 + jl..].to_vec() })
+}
+
+/// The bytes [`write_frame`] puts on the wire.
+pub fn encode_frame(msg: &Value, bin: &[u8]) -> Result<Vec<u8>> {
     let j = serde_json::to_vec(msg)?;
     let mut buf = Vec::with_capacity(8 + j.len() + bin.len());
     buf.extend((j.len() as u32).to_be_bytes());
     buf.extend((bin.len() as u32).to_be_bytes());
     buf.extend(&j);
     buf.extend(bin);
-    w.write_all(&buf).await?;
+    Ok(buf)
+}
+
+pub async fn write_frame<W: AsyncWriteExt + Unpin>(w: &mut W, msg: &Value, bin: &[u8]) -> Result<()> {
+    w.write_all(&encode_frame(msg, bin)?).await?;
     Ok(())
 }
 
@@ -141,30 +161,63 @@ pub fn spawn_beacon(payload: Arc<Mutex<Value>>, stop: Arc<AtomicBool>) {
     });
 }
 
-/// Student side: wait up to `timeout` for a beacon on `channel`.
-pub fn discover(channel: u64, timeout: Duration) -> Option<(Ipv4Addr, Value)> {
-    let s = {
-        let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
-        s.set_reuse_address(true).ok()?;
-        #[cfg(unix)]
-        s.set_reuse_port(true).ok()?;
-        s.set_broadcast(true).ok()?;
-        s.bind(&SocketAddr::from(([0, 0, 0, 0], crate::DISCOVERY_PORT)).into()).ok()?;
-        UdpSocket::from(s)
-    };
+/// Teacher announcement broadcast to `DISCOVERY_PORT` once a second.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Beacon {
+    pub lanlab: u8,
+    pub ch: u8,
+    pub room: String,
+    pub teacher: String,
+    pub course: String,
+    pub port: u16,
+    pub http: u16,
+    pub kid: String,
+    pub pairing: bool,
+}
+
+impl Beacon {
+    pub fn parse(bytes: &[u8]) -> Option<Beacon> {
+        serde_json::from_slice::<Beacon>(bytes).ok().filter(|b| b.lanlab == 2)
+    }
+}
+
+/// Listen on DISCOVERY_PORT for `timeout`; every distinct (ip, kid) once, latest beacon wins.
+pub fn listen_beacons(timeout: Duration) -> Vec<(Ipv4Addr, Beacon)> {
+    let mut seen: Vec<(Ipv4Addr, Beacon)> = Vec::new();
+    let Ok(s) = beacon_socket() else { return seen };
     let deadline = std::time::Instant::now() + timeout;
     let mut buf = [0u8; 2048];
-    loop {
-        let left = deadline.checked_duration_since(std::time::Instant::now())?;
-        s.set_read_timeout(Some(left.max(Duration::from_millis(10)))).ok()?;
-        let Ok((n, from)) = s.recv_from(&mut buf) else { continue };
-        let Ok(v) = serde_json::from_slice::<Value>(&buf[..n]) else { continue };
-        if v["lanlab"] == 1 && v["ch"].as_u64() == Some(channel) {
-            if let std::net::IpAddr::V4(ip) = from.ip() {
-                return Some((ip, v));
-            }
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        if s.set_read_timeout(Some(left.max(Duration::from_millis(10)))).is_err() {
+            break;
+        }
+        let Ok((n, SocketAddr::V4(from))) = s.recv_from(&mut buf) else { continue };
+        let Some(b) = Beacon::parse(&buf[..n]) else { continue };
+        let ip = *from.ip();
+        match seen.iter_mut().find(|(i, o)| *i == ip && o.kid == b.kid) {
+            Some(slot) => slot.1 = b,
+            None => seen.push((ip, b)),
         }
     }
+    seen
+}
+
+fn beacon_socket() -> std::io::Result<UdpSocket> {
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    s.set_reuse_address(true)?;
+    #[cfg(unix)]
+    s.set_reuse_port(true)?;
+    s.set_broadcast(true)?;
+    s.bind(&SocketAddr::from(([0, 0, 0, 0], crate::DISCOVERY_PORT)).into())?;
+    Ok(s.into())
+}
+
+/// Lowest channel in 1..=250 not used by any beacon whose kid != own_kid; `preferred` wins if free.
+/// If every channel is taken, falls back to `preferred` (when in range) or 1.
+pub fn pick_free_channel(seen: &[Beacon], own_kid: &str, preferred: Option<u8>) -> u8 {
+    let ok = |c: u8| (1..=250).contains(&c) && !seen.iter().any(|b| b.kid != own_kid && b.ch == c);
+    let pref = preferred.filter(|c| (1..=250).contains(c));
+    pref.filter(|&c| ok(c)).or_else(|| (1..=250).find(|&c| ok(c))).or(pref).unwrap_or(1)
 }
 
 #[cfg(test)]
@@ -180,5 +233,18 @@ mod tests {
         a.write_all(&u32::MAX.to_be_bytes()).await.unwrap();
         a.write_all(&0u32.to_be_bytes()).await.unwrap();
         assert!(read_frame(&mut b).await.is_err());
+    }
+
+    #[test]
+    fn beacons_and_channels() {
+        let raw = br#"{"lanlab":2,"ch":7,"room":"Lab 3","teacher":"T","course":"C","port":1,"http":2,"kid":"ab","pairing":false}"#;
+        let b = Beacon::parse(raw).unwrap();
+        assert!(Beacon::parse(&raw.map(|c| if c == b'2' { b'1' } else { c })).is_none());
+        let other = |ch, kid: &str| Beacon { ch, kid: kid.into(), ..b.clone() };
+        let seen = [other(1, "x"), other(2, "mine"), other(3, "y")];
+        assert_eq!(pick_free_channel(&seen, "mine", None), 2);
+        assert_eq!(pick_free_channel(&seen, "mine", Some(3)), 2);
+        assert_eq!(pick_free_channel(&seen, "mine", Some(9)), 9);
+        assert_eq!(pick_free_channel(&seen, "other", None), 4);
     }
 }

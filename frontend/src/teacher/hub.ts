@@ -58,10 +58,18 @@ export function startHub() {
         const u = s.cfg!.urlFilter, pr = s.cfg!.procFilter;
         send([p.id], { t: "netfilter", url: u && { mode: u.mode, list: u.mode === "white" ? u.white : u.black }, proc: pr && { mode: pr.mode, list: pr.mode === "white" ? pr.white : pr.black } });
       }
+    } else if (p.ev === "info") {
+      const s = st().students[p.id];
+      if (s) patchStudent(p.id, { info: { ...s.info, ...p.info } });
     } else {
       patchStudent(p.id, { online: false, hand: false });
     }
   });
+  listen<{ info: Partial<StudentInfo> }>("paired", ({ payload: { info } }) => {
+    S.set((s) => ({ paired: [...s.paired, { info, ts: Date.now() }] }));
+    toast(`Added ${info.host ?? info.ip ?? "a computer"}`);
+  });
+  listen<{ pin: string }>("pairing", ({ payload: { pin } }) => S.set((s) => (s.pairing ? { pairing: { ...s.pairing, pin } } : {})));
   listen<{ id: string; msg: Msg }>("msg", ({ payload: { id, msg } }) => {
     const s = st().students[id];
     const who = s ? displayName(s) : id;

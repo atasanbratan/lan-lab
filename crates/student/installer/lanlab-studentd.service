@@ -1,0 +1,13 @@
+[Unit]
+Description=LanLab student service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/lanlab-studentd run-service
+Restart=always
+RestartSec=2
+User=root
+
+[Install]
+WantedBy=multi-user.target

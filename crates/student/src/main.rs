@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! Student agent: finds the teacher on its channel, proves the classroom key,
-//! executes system commands and forwards everything else to the student UI.
+//! Student agent: UI, capture, input and media for the logged-in user. It talks to the
+//! LanLab service (`lanlab-studentd`) over local IPC; the service owns the teacher connection.
 
-use labcore::{audio::Audio, auth, net, sys, video::Caster, video::VideoRx, video::VideoTx, CONTROL_PORT};
+use labcore::{audio::Audio, auth, net, sys, video::Caster, video::VideoRx, video::VideoTx};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -13,18 +13,20 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_autostart::ManagerExt;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 type Res<T> = Result<T, String>;
 fn er<E: std::fmt::Display>(x: E) -> String {
     x.to_string()
 }
 
+const SVC_DOWN: &str = "LanLab service is not running";
+
 struct St {
-    cfg: Mutex<Value>,
-    cfg_path: PathBuf,
+    /// Frames to the service (teacher-bound ones are relayed by it).
     out: Mutex<Option<mpsc::Sender<(Value, net::Bin)>>>,
+    /// Waiters for `svc_*_r` replies, by reply type.
+    pending: Mutex<HashMap<String, Vec<oneshot::Sender<Value>>>>,
     teacher: Mutex<Value>,
     audio: Audio,
     vrx: VideoRx,
@@ -33,35 +35,28 @@ struct St {
     frames: Arc<Mutex<HashMap<u8, Vec<u8>>>>,
     thumbs: Mutex<Option<Arc<AtomicBool>>>,
     incoming: Mutex<HashMap<String, std::fs::File>>,
-    reconnect: AtomicBool,
+    /// Latest service state (null while the service is unreachable).
+    svc: Mutex<Value>,
 }
 
 impl St {
-    fn save(&self) -> Res<()> {
-        if let Some(d) = self.cfg_path.parent() {
-            std::fs::create_dir_all(d).map_err(er)?;
-        }
-        std::fs::write(&self.cfg_path, serde_json::to_vec_pretty(&*self.cfg.lock().unwrap()).map_err(er)?).map_err(er)
-    }
-    fn channel(&self) -> u8 {
-        self.cfg.lock().unwrap()["channel"].as_u64().unwrap_or(1) as u8
-    }
     fn name(&self) -> String {
-        let n = self.cfg.lock().unwrap()["name"].as_str().unwrap_or("").trim().to_string();
-        if n.is_empty() {
-            sys::hostname()
-        } else {
-            n
+        self.svc.lock().unwrap()["name"].as_str().map(String::from).unwrap_or_else(sys::hostname)
+    }
+    /// Sender for teacher-bound frames; errors when no teacher is connected.
+    fn to_teacher(&self) -> Res<mpsc::Sender<(Value, net::Bin)>> {
+        if self.teacher.lock().unwrap().is_null() {
+            return Err("not connected to a teacher".into());
         }
+        Ok(self.out.lock().unwrap().clone().ok_or(SVC_DOWN)?)
     }
     fn send(&self, msg: Value, bin: Vec<u8>) -> Res<()> {
-        let tx = self.out.lock().unwrap().clone().ok_or("not connected to a teacher")?;
-        tx.try_send((msg, Arc::new(bin))).map_err(er)
+        self.to_teacher()?.try_send((msg, Arc::new(bin))).map_err(er)
     }
-    fn admin_ok(&self, pw: &str) -> bool {
-        let c = self.cfg.lock().unwrap();
-        c["admin"].as_str() == Some(&auth::hash_password(c["salt"].as_str().unwrap_or(""), pw))
-    }
+}
+
+fn profile() -> u16 {
+    std::env::var("LANLAB_PROFILE").ok().and_then(|p| p.trim().parse().ok()).filter(|n| *n <= 20).unwrap_or(0)
 }
 
 fn home_dir(sub: &str) -> PathBuf {
@@ -77,67 +72,28 @@ fn bytes(v: &Value) -> Vec<u8> {
     v.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|x| x as u8).collect()
 }
 
-// ---------------- connection ----------------
+// ---------------- service IPC ----------------
 
-async fn connect_loop(app: AppHandle) {
+async fn ipc_loop(app: AppHandle) {
+    let port = 47830 + profile();
     loop {
-        let st = app.state::<St>();
-        let (ch, has_key) = (st.channel() as u64, !st.cfg.lock().unwrap()["key"].as_str().unwrap_or("").is_empty());
-        if !has_key {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            continue;
-        }
-        let found = tauri::async_runtime::spawn_blocking(move || net::discover(ch, Duration::from_secs(3))).await.ok().flatten();
-        if let Some((ip, beacon)) = found {
-            if let Err(e) = session(&app, ip, beacon).await {
-                eprintln!("session: {e}");
-                app.emit("conn_error", e.to_string()).ok();
+        if let Ok(s) = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await {
+            if let Err(e) = ipc(&app, s).await {
+                eprintln!("service connection: {e}");
             }
-            cleanup(&app);
         }
+        on_state(&app, Value::Null);
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
-fn cleanup(app: &AppHandle) {
+async fn ipc(app: &AppHandle, s: tokio::net::TcpStream) -> anyhow::Result<()> {
     let st = app.state::<St>();
-    st.out.lock().unwrap().take();
-    st.audio.set_routes(&[], &[]);
-    st.vrx.set_groups(&[]);
-    st.caster.lock().unwrap().take();
-    if let Some(f) = st.thumbs.lock().unwrap().take() {
-        f.store(true, Ordering::Relaxed);
-    }
-    sys::lock_input(false, false).ok();
-    *st.teacher.lock().unwrap() = Value::Null;
-    app.emit("teacher", Value::Null).ok();
-    if let Some(t) = app.tray_by_id("tray") {
-        t.set_tooltip(Some("LanLab Student - not connected")).ok();
-    }
-}
-
-async fn session(app: &AppHandle, ip: Ipv4Addr, beacon: Value) -> anyhow::Result<()> {
-    use anyhow::ensure;
-    let st = app.state::<St>();
-    let port = beacon["port"].as_u64().unwrap_or(CONTROL_PORT as u64) as u16;
-    let s = tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect((ip, port))).await??;
     s.set_nodelay(true)?;
-    let local = s.local_addr()?.ip();
     let (mut r, mut w) = s.into_split();
-    let key = st.cfg.lock().unwrap()["key"].as_str().unwrap_or("").to_string();
-    let ns = auth::nonce();
-    let hello = json!({"t": "hello", "ch": st.channel(), "nonce": ns, "mid": sys::machine_id(), "name": st.name(),
-        "host": sys::hostname(), "user": sys::username(), "os": sys::os_name(), "macs": sys::macs(),
-        "ver": labcore::VERSION, "local": local.to_string()});
-    net::write_frame(&mut w, &hello, &[]).await?;
-    let wel = tokio::time::timeout(Duration::from_secs(10), net::read_frame(&mut r)).await??.msg;
-    ensure!(
-        wel["t"] == "welcome" && auth::verify(&key, "T", &ns, wel["proof"].as_str().unwrap_or("")),
-        "teacher rejected: wrong classroom key?"
-    );
-    net::write_frame(&mut w, &json!({"t": "auth", "proof": auth::proof(&key, "S", wel["nonce"].as_str().unwrap_or(""))}), &[]).await?;
-
     let (tx, mut rx) = mpsc::channel::<(Value, net::Bin)>(256);
+    let hello = json!({"t": "svc_hello", "info": {"user": sys::username(), "local": net::primary_ip().to_string()}});
+    tx.try_send((hello, Arc::default()))?;
     *st.out.lock().unwrap() = Some(tx);
     let writer = tauri::async_runtime::spawn(async move {
         while let Some((m, b)) = rx.recv().await {
@@ -146,25 +102,99 @@ async fn session(app: &AppHandle, ip: Ipv4Addr, beacon: Value) -> anyhow::Result
             }
         }
     });
-    let teacher = json!({"name": wel["teacher"], "course": wel["course"], "ip": ip.to_string(), "http": wel["http"]});
-    *st.teacher.lock().unwrap() = teacher.clone();
-    app.emit("teacher", &teacher).ok();
-    if let Some(t) = app.tray_by_id("tray") {
-        t.set_tooltip(Some(format!("LanLab Student - connected to {}", wel["teacher"].as_str().unwrap_or("teacher")))).ok();
-    }
-    st.reconnect.store(false, Ordering::Relaxed);
     let res = loop {
-        if st.reconnect.swap(false, Ordering::Relaxed) {
-            break Ok(());
-        }
-        match tokio::time::timeout(Duration::from_secs(20), net::read_frame(&mut r)).await {
-            Ok(Ok(f)) => handle(app, f),
-            Ok(Err(e)) => break Err(e),
-            Err(_) => break Err(anyhow::anyhow!("teacher stopped responding")),
+        match net::read_frame(&mut r).await {
+            Ok(f) => on_frame(app, f),
+            Err(e) => break Err(e),
         }
     };
+    st.out.lock().unwrap().take();
+    st.pending.lock().unwrap().clear();
     writer.abort();
     res
+}
+
+fn on_frame(app: &AppHandle, f: net::Frame) {
+    let t = f.msg["t"].as_str().unwrap_or("").to_string();
+    if !t.starts_with("svc_") {
+        return handle(app, f);
+    }
+    if f.msg.get("state").is_some() {
+        on_state(app, f.msg["state"].clone());
+    }
+    if t.ends_with("_r") {
+        let st = app.state::<St>();
+        let mut p = st.pending.lock().unwrap();
+        let waiters = p.entry(t).or_default();
+        waiters.retain(|w| !w.is_closed());
+        if !waiters.is_empty() {
+            waiters.remove(0).send(f.msg).ok();
+        }
+    }
+}
+
+/// New service state: tell the UI, and follow teacher connect/disconnect.
+fn on_state(app: &AppHandle, state: Value) {
+    let st = app.state::<St>();
+    if *st.svc.lock().unwrap() == state {
+        return;
+    }
+    *st.svc.lock().unwrap() = state.clone();
+    app.emit("svc_state", &state).ok();
+    let teacher = state["teacher"].clone();
+    if *st.teacher.lock().unwrap() == teacher {
+        return;
+    }
+    *st.teacher.lock().unwrap() = teacher.clone();
+    if teacher.is_null() {
+        cleanup(app);
+    } else {
+        if let Some(ch) = teacher["ch"].as_u64().filter(|c| (1..=255).contains(c)) {
+            st.audio.set_channel(ch as u8);
+            st.vrx.set_channel(ch as u8);
+            st.vtx.set_channel(ch as u8);
+        }
+        if let Some(t) = app.tray_by_id("tray") {
+            t.set_tooltip(Some(format!("LanLab Student - connected to {}", teacher["name"].as_str().unwrap_or("teacher")))).ok();
+        }
+    }
+    app.emit("teacher", &teacher).ok();
+}
+
+/// Request/response with the service (`t` → `t_r`).
+async fn req(app: &AppHandle, msg: Value, secs: u64) -> Res<Value> {
+    let st = app.state::<St>();
+    let tx = st.out.lock().unwrap().clone().ok_or(SVC_DOWN)?;
+    let (otx, orx) = oneshot::channel();
+    st.pending.lock().unwrap().entry(format!("{}_r", msg["t"].as_str().unwrap_or(""))).or_default().push(otx);
+    tx.send((msg, Arc::default())).await.map_err(|_| SVC_DOWN)?;
+    tokio::time::timeout(Duration::from_secs(secs), orx)
+        .await
+        .map_err(|_| "the LanLab service did not answer".to_string())?
+        .map_err(|_| SVC_DOWN.into())
+}
+
+/// `{ok, error?}` replies.
+fn ok(r: Value) -> Res<()> {
+    if r["ok"] == true {
+        Ok(())
+    } else {
+        Err(r["error"].as_str().unwrap_or("failed").to_string())
+    }
+}
+
+fn cleanup(app: &AppHandle) {
+    let st = app.state::<St>();
+    st.audio.set_routes(&[], &[]);
+    st.vrx.set_groups(&[]);
+    st.caster.lock().unwrap().take();
+    if let Some(f) = st.thumbs.lock().unwrap().take() {
+        f.store(true, Ordering::Relaxed);
+    }
+    sys::lock_input(false, false).ok();
+    if let Some(t) = app.tray_by_id("tray") {
+        t.set_tooltip(Some("LanLab Student - not connected")).ok();
+    }
 }
 
 fn handle(app: &AppHandle, f: net::Frame) {
@@ -181,16 +211,9 @@ fn handle(app: &AppHandle, f: net::Frame) {
             "thumbs" => thumbs(app, m),
             "input" => sys::inject(m.clone()),
             "lock_input" => sys::lock_input(m["kb"] == true, m["mouse"] == true)?,
-            "power" => {
-                let (a, force, delay) = (s("action"), m["force"] == true, m["delay"].as_u64().unwrap_or(0));
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(delay));
-                    sys::power(&a, force).map_err(|e| eprintln!("power: {e}")).ok();
-                });
-            }
+            // the service only forwards this when remote commands are allowed
             "run" => sys::spawn_program(&s("path"), &s("args"))?,
             "open_url" => sys::open(&s("url"))?,
-            "time" => sys::set_time(m["ms"].as_i64().unwrap_or(0))?,
             "netfilter" => {
                 if !m["url"].is_null() {
                     sys::set_url_filter(sys::Filter::from_json(&m["url"]))?;
@@ -199,16 +222,12 @@ fn handle(app: &AppHandle, f: net::Frame) {
                     sys::set_process_filter(sys::Filter::from_json(&m["proc"]));
                 }
             }
-            "device" => sys::device_policy(&s("usb"), m["noexec"] == true, m["cdrom"] != false)?,
             "settings" => {
                 if let Some(v) = m["volume"].as_u64() {
                     sys::set_volume(v as u8)?;
                 }
                 if let Some(g) = m["mic"].as_f64() {
                     st.audio.set_gain(g as f32, 1.0);
-                }
-                if let (Some(a), Some(b)) = (m["monitorOff"].as_u64(), m["standby"].as_u64()) {
-                    sys::set_power_timeouts(a as u32, b as u32)?;
                 }
                 if let (Some(w), Some(h)) = (m["width"].as_u64(), m["height"].as_u64()) {
                     sys::set_resolution(w as u32, h as u32)?;
@@ -219,26 +238,6 @@ fn handle(app: &AppHandle, f: net::Frame) {
                     Caster::start(st.vtx.clone(), m["group"].as_u64().unwrap_or(0) as u8, m["fps"].as_u64().unwrap_or(5) as u32, 1280, 60, 0)
                 });
                 *st.caster.lock().unwrap() = c;
-            }
-            "channel" => {
-                let ch = m["ch"].as_u64().filter(|c| (1..=255).contains(c)).ok_or_else(|| anyhow::anyhow!("bad channel"))?;
-                st.cfg.lock().unwrap()["channel"] = json!(ch);
-                st.save().map_err(anyhow::Error::msg)?;
-                st.audio.set_channel(ch as u8);
-                st.vrx.set_channel(ch as u8);
-                st.vtx.set_channel(ch as u8);
-                st.reconnect.store(true, Ordering::Relaxed);
-            }
-            "set_admin" => {
-                let mut c = st.cfg.lock().unwrap();
-                let h = auth::hash_password(c["salt"].as_str().unwrap_or(""), &s("password"));
-                c["admin"] = json!(h);
-                drop(c);
-                st.save().map_err(anyhow::Error::msg)?;
-            }
-            "uninstall" => {
-                app.autolaunch().disable().ok();
-                app.exit(0);
             }
             _ => {}
         }
@@ -304,47 +303,36 @@ fn thumbs(app: &AppHandle, m: &Value) {
 // ---------------- commands for the UI ----------------
 
 #[tauri::command]
-fn cfg_get(st: State<St>) -> Value {
-    let c = st.cfg.lock().unwrap();
-    json!({"channel": c["channel"], "name": c["name"], "configured": !c["key"].as_str().unwrap_or("").is_empty(),
-           "host": sys::hostname(), "user": sys::username(), "version": labcore::VERSION})
-}
-
-/// Change channel / classroom key / display name / admin password; needs the current admin password.
-#[tauri::command]
-fn cfg_set(st: State<St>, admin: String, patch: Value) -> Res<()> {
-    if !st.admin_ok(&admin) {
-        return Err("Wrong administrator password".into());
-    }
-    {
-        let mut c = st.cfg.lock().unwrap();
-        if let Some(ch) = patch["channel"].as_u64() {
-            if !(1..=255).contains(&ch) {
-                return Err("channel must be 1-255".into());
-            }
-            c["channel"] = json!(ch);
-        }
-        if let Some(k) = patch["key"].as_str() {
-            c["key"] = json!(k.trim());
-        }
-        if let Some(n) = patch["name"].as_str() {
-            c["name"] = json!(n.trim());
-        }
-        if let Some(pw) = patch["newAdmin"].as_str() {
-            c["admin"] = json!(auth::hash_password(c["salt"].as_str().unwrap_or(""), pw));
-        }
-    }
-    let ch = st.channel();
-    st.audio.set_channel(ch);
-    st.vrx.set_channel(ch);
-    st.vtx.set_channel(ch);
-    st.reconnect.store(true, Ordering::Relaxed);
-    st.save()
+async fn svc_state(app: AppHandle) -> Res<Value> {
+    Ok(req(&app, json!({"t": "svc_state"}), 10).await?["state"].take())
 }
 
 #[tauri::command]
-fn check_admin(st: State<St>, password: String) -> bool {
-    st.admin_ok(&password)
+async fn svc_rooms(app: AppHandle) -> Res<Value> {
+    Ok(req(&app, json!({"t": "svc_rooms"}), 10).await?["rooms"].take())
+}
+
+/// Join a room with the PIN shown on the teacher; `admin` is needed when already paired.
+#[tauri::command]
+async fn svc_pair(app: AppHandle, ip: String, port: u16, pin: String, admin: String) -> Res<()> {
+    // longer than the 10 s default: connect (5 s) + PIN exchange (up to 15 s)
+    ok(req(&app, json!({"t": "svc_pair", "ip": ip, "port": port, "pin": pin, "admin": admin}), 30).await?)
+}
+
+#[tauri::command]
+async fn svc_unpair(app: AppHandle, admin: String) -> Res<()> {
+    ok(req(&app, json!({"t": "svc_unpair", "admin": admin}), 10).await?)
+}
+
+/// `patch`: `{name?, allowCommands?, newAdmin?}`.
+#[tauri::command]
+async fn svc_cfg_set(app: AppHandle, admin: String, patch: Value) -> Res<()> {
+    ok(req(&app, json!({"t": "svc_cfg_set", "admin": admin, "patch": patch}), 10).await?)
+}
+
+#[tauri::command]
+async fn check_admin(app: AppHandle, password: String) -> Res<bool> {
+    Ok(req(&app, json!({"t": "svc_check_admin", "password": password}), 10).await?["ok"] == true)
 }
 
 #[tauri::command]
@@ -366,7 +354,7 @@ fn emit(st: State<St>, msg: Value) -> Res<()> {
 async fn upload(app: AppHandle, path: String, kind: String, meta: Value) -> Res<()> {
     use tokio::io::AsyncReadExt;
     let st = app.state::<St>();
-    let tx = st.out.lock().unwrap().clone().ok_or("not connected to a teacher")?;
+    let tx = st.to_teacher()?;
     let who = st.name();
     let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let size = tokio::fs::metadata(&path).await.map_err(er)?.len();
@@ -473,41 +461,22 @@ fn window_mode(app: AppHandle, mode: String) -> Res<()> {
 }
 
 #[tauri::command]
-fn quit(app: AppHandle, admin: String) -> Res<()> {
-    if !app.state::<St>().admin_ok(&admin) {
+async fn quit(app: AppHandle, admin: String) -> Res<()> {
+    if !check_admin(app.clone(), admin).await? {
         return Err("Wrong administrator password".into());
     }
     app.exit(0);
     Ok(())
 }
 
-fn config_dir() -> PathBuf {
-    #[cfg(windows)]
-    let base = std::env::var_os("APPDATA").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    // LANLAB_PROFILE lets several students run on one PC for testing
-    let profile = std::env::var("LANLAB_PROFILE").unwrap_or_default();
-    base.unwrap_or_else(std::env::temp_dir).join(format!("LanLabStudent{profile}"))
-}
-
 fn main() {
-    let cfg_path = config_dir().join("student.json");
-    let cfg: Value = std::fs::read(&cfg_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| {
-        let salt = auth::random_key(16);
-        json!({"salt": salt, "channel": 1, "key": "", "admin": auth::hash_password(&salt, ""), "name": ""})
-    });
-    let ch = cfg["channel"].as_u64().unwrap_or(1) as u8;
+    // the real channel comes with the teacher (service state)
+    let ch = 1;
     let ip = net::primary_ip();
     let frames: Arc<Mutex<HashMap<u8, Vec<u8>>>> = Arc::default();
     let st = St {
-        cfg: Mutex::new(cfg),
-        cfg_path,
         out: Mutex::default(),
+        pending: Mutex::default(),
         teacher: Mutex::new(Value::Null),
         audio: Audio::new(ch, ip).expect("audio sockets"),
         vrx: {
@@ -526,9 +495,8 @@ fn main() {
         frames,
         thumbs: Mutex::default(),
         incoming: Mutex::default(),
-        reconnect: AtomicBool::new(false),
+        svc: Mutex::new(Value::Null),
     };
-    st.save().ok();
 
     let mut b = tauri::Builder::default();
     if std::env::var_os("LANLAB_PROFILE").is_none() {
@@ -540,7 +508,6 @@ fn main() {
         }));
     }
     b.plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .manage(st)
         .register_uri_scheme_protocol("lab", |ctx, req| {
             let st = ctx.app_handle().state::<St>();
@@ -555,9 +522,6 @@ fn main() {
         })
         .setup(|app| {
             *APP.lock().unwrap() = Some(app.handle().clone());
-            if !cfg!(debug_assertions) {
-                app.autolaunch().enable().ok();
-            }
             if std::env::args().any(|a| a == "--minimized") {
                 if let Some(w) = app.get_webview_window("main") {
                     w.hide().ok();
@@ -568,8 +532,8 @@ fn main() {
                 ("message", "Message teacher"),
                 ("help", "Request support"),
                 ("submit", "Submit file"),
-                ("channel", "Change channel..."),
-                ("password", "Change admin password..."),
+                ("classroom", "Change classroom..."),
+                ("settings", "Settings..."),
                 ("about", "About"),
                 ("quit", "Exit..."),
             ];
@@ -601,7 +565,7 @@ fn main() {
                     }
                 })
                 .build(app)?;
-            tauri::async_runtime::spawn(connect_loop(app.handle().clone()));
+            tauri::async_runtime::spawn(ipc_loop(app.handle().clone()));
             Ok(())
         })
         .on_window_event(|w, ev| {
@@ -612,7 +576,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            cfg_get, cfg_set, check_admin, teacher, emit, upload, rec_start, rec_stop, rec_level, download, list_study,
+            svc_state, svc_rooms, svc_pair, svc_unpair, svc_cfg_set, check_admin, teacher, emit, upload, rec_start, rec_stop, rec_level, download, list_study,
             clear_study, open_path, window_mode, quit
         ])
         .run(tauri::generate_context!())
