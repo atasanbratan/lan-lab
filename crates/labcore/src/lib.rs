@@ -4,6 +4,8 @@
 pub mod audio;
 pub mod auth;
 pub mod net;
+pub mod pair;
+pub mod secure;
 pub mod sys;
 pub mod video;
 

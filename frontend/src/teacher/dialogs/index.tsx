@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Download, FolderOpen, Moon, Play, Power, RotateCcw, Send, Trash, UserCheck, Zap } from "lucide-react";
 import { baseName, convertFileSrc, invoke, pickDir, pickFiles, pickSave } from "../../shared/tauri";
 import { Dialog, fmtBytes, RecordingPlayer, toast, toastErr } from "../../shared/ui";
-import { closeDialog, displayName, G, onlineIds, S, saveCfg, send, setVoice, st, targets } from "../state";
+import { closeDialog, displayName, G, onlineIds, S, saveCfg, send, set, setVoice, st, targets } from "../state";
 import { chats, files, onStudentMsg, xfers } from "../hub";
 import { AnswerAnalysisDialog, ExamInfoDialog, QuestionAnalysisDialog, ScoreAnalysisDialog } from "../panels/Exam";
 import { CinemaDialog, OralExamDialog, OralTrainingDialog, StudyDialog } from "./media";
@@ -19,7 +19,7 @@ const DIALOGS: Record<string, (p: any) => React.ReactNode> = {
   examInfo: ExamInfoDialog, answerAnalysis: AnswerAnalysisDialog, scoreAnalysis: ScoreAnalysisDialog, questionAnalysis: QuestionAnalysisDialog,
   chat: ChatDialog, notice: NoticeDialog, submitted: SubmittedDialog, web: WebDialog, remoteSettings: RemoteSettingsDialog,
   about: AboutDialog, studentDemo: StudentDemoDialog, studentInfo: StudentInfoDialog, transfer: TransferDialog,
-  command: CommandDialog, rollcall: RollCallDialog, power: PowerDialog, player: PlayerDialog,
+  command: CommandDialog, rollcall: RollCallDialog, power: PowerDialog, player: PlayerDialog, pairing: PairingDialog,
 };
 
 export function Dialogs() {
@@ -160,6 +160,34 @@ function RemoteSettingsDialog() {
         <label className="row">Sleep after <input className="input" style={{ width: 70 }} type="number" min={0} value={f.standby} disabled={!f.setPower} onChange={(e) => up("standby", +e.target.value)} /> min (0 = never)</label></fieldset>
       <fieldset>{C("setRes", "Screen resolution")}
         <div className="row"><input className="input" style={{ width: 90 }} type="number" value={f.width} disabled={!f.setRes} onChange={(e) => up("width", +e.target.value)} />×<input className="input" style={{ width: 90 }} type="number" value={f.height} disabled={!f.setRes} onChange={(e) => up("height", +e.target.value)} /></div></fieldset>
+    </Dialog>
+  );
+}
+
+/** "Add computers": students pair while this is open; closing it stops pairing. */
+function PairingDialog() {
+  const p = S.use((s) => s.pairing);
+  const paired = S.use((s) => s.paired);
+  useEffect(() => {
+    invoke<{ pin: string; room: string }>("pairing_open").then((pairing) => set({ pairing }), (e) => (toastErr(e), closeDialog()));
+    return () => {
+      invoke("pairing_close").catch(() => {});
+      set({ pairing: null });
+    };
+  }, []);
+  return (
+    <Dialog title="Add computers" onClose={closeDialog} width={480} footer={<button className="btn" onClick={closeDialog}>Close</button>}>
+      <div>On each student PC choose <b>{p?.room ?? "…"}</b> and type this PIN:</div>
+      <div style={{ textAlign: "center", fontSize: 56, fontWeight: 700, letterSpacing: 10, color: "var(--blue-700)", fontVariantNumeric: "tabular-nums", padding: "8px 0" }} aria-label="PIN">
+        {p ? `${p.pin.slice(0, 3)} ${p.pin.slice(3)}` : "··· ···"}
+      </div>
+      <div className="muted small">The PIN changes every time this window opens, and after 3 wrong attempts. Students can join only while it is open.</div>
+      <b>Added in this session ({paired.length})</b>
+      <div className="list" style={{ height: 150 }}>
+        {paired.map((x, i) => (
+          <div key={i} className="item"><span className="grow ellipsis">{x.info.host ?? "?"}{x.info.user ? ` · ${x.info.user}` : ""}</span><span className="muted">{x.info.ip} · {new Date(x.ts).toLocaleTimeString()}</span></div>
+        ))}
+      </div>
     </Dialog>
   );
 }

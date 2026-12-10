@@ -8,7 +8,7 @@ pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 {
         return None;
     }
@@ -46,6 +46,21 @@ pub fn random_key(len: usize) -> String {
     (0..len).map(|_| A[rand::random::<usize>() % A.len()] as char).collect()
 }
 
+/// Classroom key shared by the teacher and its paired students: 32 random bytes as hex.
+pub fn new_classroom_key() -> String {
+    hex(&rand::random::<[u8; 32]>())
+}
+
+/// Public id of a classroom key (sent in beacons so students find their teacher).
+pub fn key_id(key: &str) -> String {
+    hex(&Sha256::new().chain_update(b"lanlab-kid|").chain_update(key).finalize())[..16].to_string()
+}
+
+/// 6-digit pairing PIN.
+pub fn new_pin() -> String {
+    format!("{:06}", rand::Rng::gen_range(&mut rand::rngs::OsRng, 0..1_000_000u32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,5 +72,10 @@ mod tests {
         assert!(!verify("k2", "T", &n, &p));
         assert!(!verify("k1", "S", &n, &p));
         assert!(!verify("k1", "T", &n, "zz"));
+        let k = new_classroom_key();
+        assert!(k.len() == 64 && k.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_eq!(key_id(&k).len(), 16);
+        let p = new_pin();
+        assert!(p.len() == 6 && p.bytes().all(|c| c.is_ascii_digit()));
     }
 }

@@ -134,6 +134,7 @@ export function RightPanel() {
         {panel !== "functions" && <button className="h" title="Back to functions" onClick={() => set({ panel: "functions" })}><ArrowLeft size={16} /></button>}
         <HeadMenu title="Student view" icon={<LayoutGrid size={17} />} items={() => [["Icons", () => setView("icons"), view === "icons"], ["List", () => setView("list"), view === "list"], ["Screen thumbnails", () => setView("thumbs"), view === "thumbs"]]} />
         <HeadMenu title="Management tools" icon={<Wrench size={17} />} items={() => [
+          ["Add computers…", () => openDialog("pairing")],
           ["Synchronize students' system time", () => send("all", { t: "time", ms: Date.now() })],
           ["Customize toolbar…", () => openDialog("toolbar")],
           ["Reset student admin password…", async () => {

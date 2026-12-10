@@ -119,7 +119,7 @@ function Icons({ onCtx }: { onCtx: (c: Ctx) => void }) {
   return (
     <div className="canvas" ref={canvas} style={{ width: maxX, height: maxY }} onMouseDown={(e) => down(e)}>
       {order.length === 0 && (
-        <div className="hint"><div><b>Waiting for students…</b>Install LanLab Student on each PC, then enter channel {st().cfg!.channel} and<br />classroom key <span className="kbd">{st().session?.key}</span>. Students appear here automatically.</div></div>
+        <div className="hint"><div><b>Waiting for students…</b>Install LanLab Student on each PC, then connect them once with<br /><b>Add computers</b> in the status bar. Students appear here automatically.</div></div>
       )}
       {order.map((id) => {
         const s = students[id];

@@ -37,7 +37,7 @@ export type Panel =
 export type StageView = "icons" | "list" | "thumbs";
 
 export interface Cfg {
-  key: string; channel: number; teacher: string; course: string;
+  room: string; channel: number; teacher: string; course: string;
   accounts: { name: string; desc: string; perms: string | string[]; disabled: boolean }[];
   settings: Record<string, any>;
   layout: Record<string, { x: number; y: number; nick?: string }>;
@@ -52,7 +52,7 @@ export interface Cfg {
 }
 
 export const S = createStore({
-  session: null as null | { user: string; perms: any; ip: string; key: string },
+  session: null as null | { user: string; perms: any; ip: string; channel: number; defaultRoom: string },
   cfg: null as Cfg | null,
   students: {} as Record<string, Student>,
   order: [] as string[],
@@ -68,7 +68,13 @@ export const S = createStore({
   lastRecording: "",
   monitor: { on: false, ids: [] as string[] },
   control: null as null | string,
+  /** "Add computers" is open */
+  pairing: null as null | { pin: string; room: string },
+  /** computers paired since the app started */
+  paired: [] as { info: Partial<StudentInfo>; ts: number }[],
 });
+
+export const roomName = () => st().cfg?.room?.trim() || st().session?.defaultRoom || "";
 
 export const st = () => S.get();
 export const set = S.set;
