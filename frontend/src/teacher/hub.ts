@@ -1,0 +1,103 @@
+// Student events → teacher state. Feature panels subscribe with `onStudentMsg`.
+import { listen } from "../shared/tauri";
+import { createStore } from "../shared/store";
+import { toast } from "../shared/ui";
+import { displayName, patchStudent, reapplyVoiceTo, S, send, st, StudentInfo, G } from "./state";
+
+type Msg = { t: string; [k: string]: any };
+const bus = new EventTarget();
+
+export function onStudentMsg(t: string, f: (id: string, m: Msg) => void): () => void {
+  const h = (e: Event) => {
+    const { id, msg } = (e as CustomEvent).detail;
+    if (msg.t === t) f(id, msg);
+  };
+  bus.addEventListener("msg", h);
+  return () => bus.removeEventListener("msg", h);
+}
+
+export const chats = createStore({
+  log: {} as Record<string, { me: boolean; text: string; ts: number }[]>,
+  unread: {} as Record<string, number>,
+  notices: [] as { text: string; ts: number }[],
+});
+export const files = createStore({ list: [] as { id: string; who: string; path: string; kind: string; ts: number }[] });
+export const xfers = createStore({ list: {} as Record<string, { done: number; total: number; finished?: boolean }> });
+
+function place(id: string) {
+  const cfg = st().cfg!;
+  if (cfg.layout[id]) return;
+  const taken = new Set(Object.values(cfg.layout).map((p) => `${p.x},${p.y}`));
+  for (let i = 0; ; i++) {
+    const x = (i % 8) * 120 + 24, y = Math.floor(i / 8) * 118 + 24;
+    if (!taken.has(`${x},${y}`)) {
+      cfg.layout[id] = { x, y };
+      return;
+    }
+  }
+}
+
+export function startHub() {
+  listen<{ ev: string; id: string; info: StudentInfo }>("student", ({ payload: p }) => {
+    if (p.ev === "join") {
+      place(p.id);
+      S.set((s) => ({
+        students: { ...s.students, [p.id]: { ...(s.students[p.id] ?? {}), id: p.id, info: p.info, online: true, hand: false } },
+        order: s.order.includes(p.id) ? s.order : [...s.order, p.id],
+      }));
+      // bring a late joiner into whatever is running
+      const s = st();
+      if (s.voice.kind !== "none") reapplyVoiceTo(p.id);
+      if (s.cast) {
+        send([p.id], { t: "video", groups: [G.CLASS] });
+        send([p.id], { t: "view", v: "screen", g: G.CLASS, full: !s.cfg!.settings.castWindowed, title: "Teacher's screen" });
+      }
+      const pol = s.cfg!.settings;
+      send([p.id], { t: "policy", lockOnLoss: !!pol.lockOnLoss, hideTray: !!pol.hideTray, handClear: pol.handClear ?? 0, lockImage: pol.lockText ?? "" });
+      if (s.cfg!.urlFilter || s.cfg!.procFilter) {
+        const u = s.cfg!.urlFilter, pr = s.cfg!.procFilter;
+        send([p.id], { t: "netfilter", url: u && { mode: u.mode, list: u.mode === "white" ? u.white : u.black }, proc: pr && { mode: pr.mode, list: pr.mode === "white" ? pr.white : pr.black } });
+      }
+    } else {
+      patchStudent(p.id, { online: false, hand: false });
+    }
+  });
+  listen<{ id: string; msg: Msg }>("msg", ({ payload: { id, msg } }) => {
+    const s = st().students[id];
+    const who = s ? displayName(s) : id;
+    switch (msg.t) {
+      case "hand":
+        patchStudent(id, { hand: !!msg.on, handAt: Date.now() });
+        if (msg.on) toast(`✋ ${who} is asking for help`);
+        break;
+      case "chat":
+        chats.set((c) => ({ log: { ...c.log, [id]: [...(c.log[id] ?? []), { me: false, text: msg.text, ts: Date.now() }] }, unread: { ...c.unread, [id]: (c.unread[id] ?? 0) + 1 } }));
+        toast(`💬 ${who}: ${String(msg.text).slice(0, 80)}`);
+        break;
+      case "err":
+        toast(`${who}: "${msg.what}" failed — ${msg.error}`, true);
+        break;
+      case "uploaded":
+        if (msg.kind === "Submitted" || msg.kind === "Practice") {
+          files.set((f) => ({ list: [{ id, who, path: msg.path, kind: msg.kind, ts: Date.now() }, ...f.list] }));
+          if (st().cfg!.settings.notifySubmit !== false) toast(`📄 ${who} submitted ${String(msg.path).split(/[\\/]/).pop()}`);
+        }
+        break;
+      case "login":
+        patchStudent(id, { login: msg.name, sid: msg.sid });
+        break;
+    }
+    bus.dispatchEvent(new CustomEvent("msg", { detail: { id, msg } }));
+  });
+  listen<string>("toast", ({ payload }) => toast(payload, true));
+  listen<{ tid: string; done: number; total: number; finished?: boolean }>("xfer", ({ payload: p }) => xfers.set((x) => ({ list: { ...x.list, [p.tid]: p } })));
+  listen<string>("thumb", ({ payload: id }) => patchStudent(id, { thumbAt: Date.now() }));
+
+  // auto-clear raised hands after N seconds (setting)
+  setInterval(() => {
+    const n = st().cfg?.settings.handClear;
+    if (!n) return;
+    const now = Date.now();
+    for (const s of Object.values(st().students)) if (s.hand && s.handAt && now - s.handAt > n * 1000) patchStudent(s.id, { hand: false });
+  }, 2000);
+}

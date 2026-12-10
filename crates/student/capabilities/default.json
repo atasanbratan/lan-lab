@@ -1,0 +1,26 @@
+{
+  "identifier": "default",
+  "windows": [
+    "*"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "core:window:allow-minimize",
+    "core:window:allow-unminimize",
+    "core:window:allow-maximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-size",
+    "core:window:allow-center",
+    "core:window:allow-set-decorations",
+    "core:window:allow-set-title"
+  ]
+}

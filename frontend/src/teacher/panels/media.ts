@@ -1,0 +1,57 @@
+// Keep students' media players in step with a teacher-side <video>.
+import { useEffect, useRef, useState } from "react";
+import { MEDIA_FILTER, baseName, pickFile } from "../../shared/tauri";
+import { toastErr } from "../../shared/ui";
+import { lanUrl, localUrl, send, share } from "../state";
+
+export type MediaFile = { name: string; path: string; url: string };
+
+export async function chooseMedia(): Promise<MediaFile | null> {
+  const p = await pickFile(MEDIA_FILTER, "Choose a media file");
+  if (!p) return null;
+  try {
+    return { name: baseName(p), path: p, url: await share(p) };
+  } catch (e) {
+    toastErr(e);
+    return null;
+  }
+}
+
+export const teacherSrc = (m: MediaFile | null) => (m ? localUrl(m.url) : undefined);
+export const studentSrc = (m: MediaFile) => lanUrl(m.url);
+
+/**
+ * While `active`, mirror play/pause/seek of the teacher's element to `ids` and
+ * resync position every 2 s. `extra` is merged into every sync message.
+ */
+export function useMediaSync(ids: () => string[], active: boolean, extra: () => Record<string, unknown> = () => ({})) {
+  const el = useRef<HTMLVideoElement | null>(null);
+  const [, bump] = useState(0);
+  const push = () => {
+    const v = el.current;
+    if (!v || !active) return;
+    send(ids(), { t: "media", pos: v.currentTime, playing: !v.paused, rate: v.playbackRate, ...extra() });
+  };
+  useEffect(() => {
+    if (!active) return;
+    const v = el.current;
+    const evs = ["play", "pause", "seeked", "ratechange"];
+    evs.forEach((e) => v?.addEventListener(e, push));
+    push();
+    const t = setInterval(push, 2000);
+    return () => {
+      evs.forEach((e) => v?.removeEventListener(e, push));
+      clearInterval(t);
+    };
+  });
+  return {
+    ref: (v: HTMLVideoElement | null) => {
+      if (v !== el.current) {
+        el.current = v;
+        bump((n) => n + 1);
+      }
+    },
+    el,
+    push,
+  };
+}

@@ -1,0 +1,689 @@
+//! Student-side operating-system controls. Each function does the closest
+//! thing the host OS allows; many need the student to run as admin/root.
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::Value;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+fn command(prog: &str, args: &[&str]) -> Command {
+    let mut c = Command::new(prog);
+    c.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
+/// Run and wait; error includes stderr.
+pub fn run(prog: &str, args: &[&str]) -> Result<()> {
+    let o = command(prog, args).output().with_context(|| format!("cannot run {prog}"))?;
+    if !o.status.success() {
+        bail!("{prog} failed: {}", String::from_utf8_lossy(&o.stderr).trim());
+    }
+    Ok(())
+}
+
+// ---------- identity ----------
+
+pub fn hostname() -> String {
+    sysinfo::System::host_name().unwrap_or_else(|| "unknown".into())
+}
+
+pub fn username() -> String {
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()
+}
+
+pub fn macs() -> Vec<String> {
+    mac_address::get_mac_address().ok().flatten().map(|m| vec![m.to_string()]).unwrap_or_default()
+}
+
+/// Stable per-machine id (survives restarts) so the teacher can keep seats/nicknames.
+pub fn machine_id() -> String {
+    crate::auth::hash_password(&hostname(), &macs().join(","))[..16].to_string()
+}
+
+pub fn os_name() -> String {
+    format!("{} {}", sysinfo::System::name().unwrap_or_default(), sysinfo::System::os_version().unwrap_or_default())
+}
+
+// ---------- open / run ----------
+
+/// Open a URL, file or folder with the default handler.
+pub fn open(target: &str) -> Result<()> {
+    #[cfg(windows)]
+    let r = command("cmd", &["/C", "start", "", target]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = command("open", &[target]).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = command("xdg-open", &[target]).spawn();
+    r.map(|_| ()).map_err(|e| anyhow!("open {target}: {e}"))
+}
+
+/// Remote command: start a program with arguments, not waiting for it.
+pub fn spawn_program(path: &str, args: &str) -> Result<()> {
+    let args: Vec<&str> = args.split_whitespace().collect();
+    let mut c = Command::new(path);
+    c.args(&args);
+    c.spawn().map(|_| ()).or_else(|_| open(path))
+}
+
+// ---------- power ----------
+
+pub fn power(action: &str, force: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let f = if force { "/f" } else { "" };
+        let a: Vec<&str> = match action {
+            "shutdown" => vec!["/s", "/t", "0", f],
+            "reboot" => vec!["/r", "/t", "0", f],
+            "logoff" => vec!["/l", f],
+            _ => bail!("unknown power action"),
+        };
+        run("shutdown", &a.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = force;
+        let what = match action {
+            "shutdown" => "shut down",
+            "reboot" => "restart",
+            "logoff" => "log out",
+            _ => bail!("unknown power action"),
+        };
+        run("osascript", &["-e", &format!("tell application \"System Events\" to {what}")])
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = force;
+        match action {
+            "shutdown" => run("systemctl", &["poweroff"]),
+            "reboot" => run("systemctl", &["reboot"]),
+            "logoff" => run("loginctl", &["terminate-user", &username()]),
+            _ => bail!("unknown power action"),
+        }
+    }
+}
+
+/// Wake-on-LAN magic packet to `mac` ("aa:bb:cc:dd:ee:ff" or with dashes).
+pub fn wake_on_lan(mac: &str) -> Result<()> {
+    let bytes: Vec<u8> = mac
+        .split([':', '-'])
+        .map(|h| u8::from_str_radix(h, 16))
+        .collect::<Result<_, _>>()
+        .map_err(|_| anyhow!("bad MAC {mac}"))?;
+    if bytes.len() != 6 {
+        bail!("bad MAC {mac}");
+    }
+    let mut pkt = vec![0xffu8; 6];
+    for _ in 0..16 {
+        pkt.extend(&bytes);
+    }
+    for (ip, bc) in crate::net::lan_ipv4s() {
+        if let Ok(s) = std::net::UdpSocket::bind((ip, 0)) {
+            s.set_broadcast(true).ok();
+            s.send_to(&pkt, (bc, 9)).ok();
+            s.send_to(&pkt, ("255.255.255.255", 9)).ok();
+        }
+    }
+    Ok(())
+}
+
+// ---------- settings ----------
+
+pub fn set_time(epoch_ms: i64) -> Result<()> {
+    #[cfg(windows)]
+    return run(
+        "powershell",
+        &["-NoProfile", "-Command", &format!("Set-Date -Date ([DateTimeOffset]::FromUnixTimeMilliseconds({epoch_ms}).LocalDateTime)")],
+    );
+    #[cfg(target_os = "macos")]
+    return run("date", &["-f", "%s", &(epoch_ms / 1000).to_string()]);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return run("date", &["-s", &format!("@{}", epoch_ms / 1000)]);
+}
+
+/// System output volume 0-100.
+pub fn set_volume(percent: u8) -> Result<()> {
+    let p = percent.min(100);
+    #[cfg(windows)]
+    {
+        // shortcut: no COM audio API; step the media volume keys (2% per press). Use IAudioEndpointVolume for exact levels.
+        use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+        let mut e = Enigo::new(&Settings::default())?;
+        for _ in 0..50 {
+            e.key(Key::VolumeDown, Direction::Click)?;
+        }
+        for _ in 0..p / 2 {
+            e.key(Key::VolumeUp, Direction::Click)?;
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    return run("osascript", &["-e", &format!("set volume output volume {p}")]);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &format!("{p}%")]);
+}
+
+/// Minutes until monitor off / standby (0 = never).
+pub fn set_power_timeouts(monitor_min: u32, standby_min: u32) -> Result<()> {
+    #[cfg(windows)]
+    {
+        for (k, v) in [("monitor-timeout", monitor_min), ("standby-timeout", standby_min)] {
+            run("powercfg", &["/change", &format!("{k}-ac"), &v.to_string()])?;
+            run("powercfg", &["/change", &format!("{k}-dc"), &v.to_string()]).ok();
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    return run("pmset", &["-a", "displaysleep", &monitor_min.to_string(), "sleep", &standby_min.to_string()]);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        run("gsettings", &["set", "org.gnome.desktop.session", "idle-delay", &(monitor_min * 60).to_string()])?;
+        let t = if standby_min == 0 { "nothing" } else { "suspend" };
+        run("gsettings", &["set", "org.gnome.settings-daemon.plugins.power", "sleep-inactive-ac-type", t])
+    }
+}
+
+pub fn set_resolution(w: u32, h: u32) -> Result<()> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut dm) == 0 {
+            bail!("cannot read display mode");
+        }
+        dm.dmPelsWidth = w;
+        dm.dmPelsHeight = h;
+        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        if ChangeDisplaySettingsW(&dm, CDS_UPDATEREGISTRY) != DISP_CHANGE_SUCCESSFUL {
+            bail!("display does not support {w}x{h}");
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (w, h);
+        bail!("changing resolution is not supported on macOS")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return run("xrandr", &["-s", &format!("{w}x{h}")]);
+}
+
+/// USB storage: "allow" | "readonly" | "forbid"; `no_exec` blocks running programs from removable disks.
+pub fn device_policy(usb: &str, no_exec: bool, cdrom: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let reg = |key: &str, name: &str, val: u32| {
+            run("reg", &["add", key, "/v", name, "/t", "REG_DWORD", "/d", &val.to_string(), "/f"])
+        };
+        let svc = r"HKLM\SYSTEM\CurrentControlSet\Services";
+        reg(&format!(r"{svc}\USBSTOR"), "Start", if usb == "forbid" { 4 } else { 3 })?;
+        reg(r"HKLM\SYSTEM\CurrentControlSet\Control\StorageDevicePolicies", "WriteProtect", (usb == "readonly") as u32)?;
+        let rsd = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices\{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}";
+        reg(rsd, "Deny_Execute", no_exec as u32)?;
+        reg(&format!(r"{svc}\cdrom"), "Start", if cdrom { 1 } else { 4 })?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (usb, no_exec, cdrom);
+        bail!("device control is not supported on macOS")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut conf = String::new();
+        if usb == "forbid" {
+            conf += "blacklist usb_storage\ninstall usb_storage /bin/false\n";
+            run("modprobe", &["-r", "usb_storage"]).ok();
+        }
+        if !cdrom {
+            conf += "blacklist sr_mod\ninstall sr_mod /bin/false\n";
+            run("modprobe", &["-r", "sr_mod"]).ok();
+        }
+        std::fs::write("/etc/modprobe.d/lanlab.conf", conf).context("need root")?;
+        if usb == "readonly" || no_exec {
+            bail!("read-only / no-exec USB is not supported on Linux; mount options are distro-specific");
+        }
+        Ok(())
+    }
+}
+
+// ---------- remote input ----------
+
+static INPUT: OnceLock<Mutex<mpsc::Sender<Value>>> = OnceLock::new();
+
+/// Inject a remote-control event: `{k:"move",x,y}` (0..1 normalized), `{k:"down"|"up",b}`,
+/// `{k:"wheel",dy}`, `{k:"key",key,down}`, `{k:"text",s}`.
+pub fn inject(ev: Value) {
+    let tx = INPUT.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Value>();
+        std::thread::spawn(move || {
+            use enigo::{Axis, Button, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
+            let Ok(mut e) = Enigo::new(&Settings::default()) else { return };
+            let (w, h) = crate::video::capture(0).map(|i| (i.width(), i.height())).unwrap_or((1920, 1080));
+            for ev in rx {
+                let dir = |d: bool| if d { Direction::Press } else { Direction::Release };
+                let btn = match ev["b"].as_str() {
+                    Some("right") => Button::Right,
+                    Some("middle") => Button::Middle,
+                    _ => Button::Left,
+                };
+                let r = match ev["k"].as_str().unwrap_or("") {
+                    "move" => e.move_mouse(
+                        (ev["x"].as_f64().unwrap_or(0.0) * w as f64) as i32,
+                        (ev["y"].as_f64().unwrap_or(0.0) * h as f64) as i32,
+                        Coordinate::Abs,
+                    ),
+                    "down" => e.button(btn, Direction::Press),
+                    "up" => e.button(btn, Direction::Release),
+                    "wheel" => e.scroll(ev["dy"].as_f64().unwrap_or(0.0).signum() as i32, Axis::Vertical),
+                    "text" => e.text(ev["s"].as_str().unwrap_or("")),
+                    "key" => match map_key(ev["key"].as_str().unwrap_or("")) {
+                        Some(k) => e.key(k, dir(ev["down"].as_bool().unwrap_or(true))),
+                        None => Ok(()),
+                    },
+                    _ => Ok(()),
+                };
+                if let Err(err) = r {
+                    eprintln!("inject: {err}");
+                }
+            }
+        });
+        Mutex::new(tx)
+    });
+    tx.lock().unwrap().send(ev).ok();
+}
+
+/// Map a browser `KeyboardEvent.key` to an enigo key.
+fn map_key(k: &str) -> Option<enigo::Key> {
+    use enigo::Key::*;
+    Some(match k {
+        "Enter" => Return,
+        "Backspace" => Backspace,
+        "Tab" => Tab,
+        "Escape" => Escape,
+        "Delete" => Delete,
+        "ArrowUp" => UpArrow,
+        "ArrowDown" => DownArrow,
+        "ArrowLeft" => LeftArrow,
+        "ArrowRight" => RightArrow,
+        "Home" => Home,
+        "End" => End,
+        "PageUp" => PageUp,
+        "PageDown" => PageDown,
+        "Shift" => Shift,
+        "Control" => Control,
+        "Alt" => Alt,
+        "Meta" => Meta,
+        "CapsLock" => CapsLock,
+        " " => Space,
+        "F1" => F1,
+        "F2" => F2,
+        "F3" => F3,
+        "F4" => F4,
+        "F5" => F5,
+        "F6" => F6,
+        "F7" => F7,
+        "F8" => F8,
+        "F9" => F9,
+        "F10" => F10,
+        "F11" => F11,
+        "F12" => F12,
+        s if s.chars().count() == 1 => Unicode(s.chars().next()?),
+        _ => return std::option::Option::None,
+    })
+}
+
+static LOCK_KB: AtomicBool = AtomicBool::new(false);
+static LOCK_MOUSE: AtomicBool = AtomicBool::new(false);
+
+/// Swallow local keyboard and/or mouse input (global hook).
+pub fn lock_input(kb: bool, mouse: bool) -> Result<()> {
+    LOCK_KB.store(kb, Ordering::Relaxed);
+    LOCK_MOUSE.store(mouse, Ordering::Relaxed);
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        static HOOK: OnceLock<()> = OnceLock::new();
+        HOOK.get_or_init(|| {
+            std::thread::spawn(|| {
+                let r = rdev::grab(|ev| {
+                    use rdev::EventType::*;
+                    let block = match ev.event_type {
+                        KeyPress(_) | KeyRelease(_) => LOCK_KB.load(Ordering::Relaxed),
+                        _ => LOCK_MOUSE.load(Ordering::Relaxed),
+                    };
+                    (!block).then_some(ev)
+                });
+                if let Err(e) = r {
+                    eprintln!("input hook: {e:?}");
+                }
+            });
+        });
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if kb || mouse {
+            bail!("keyboard/mouse lock needs a full-screen lock on Linux");
+        }
+        Ok(())
+    }
+}
+
+// ---------- internet / program filter ----------
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Filter {
+    /// "allow" | "forbid" | "black" | "white"
+    pub mode: String,
+    pub list: Vec<String>,
+}
+
+impl Filter {
+    pub fn from_json(v: &Value) -> Self {
+        Filter {
+            mode: v["mode"].as_str().unwrap_or("allow").into(),
+            list: v["list"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|s| s.as_str()).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// For hosts: an entry matches the host itself or any subdomain; a full URL entry matches by prefix.
+    pub fn allows_host(&self, host: &str) -> bool {
+        let host = host.to_lowercase();
+        let hit = || {
+            self.list.iter().any(|e| {
+                let e = e.trim_start_matches("http://").trim_start_matches("https://").trim_start_matches("www.");
+                let e = e.split('/').next().unwrap_or(e);
+                host == e || host.ends_with(&format!(".{e}"))
+            })
+        };
+        match self.mode.as_str() {
+            "forbid" => false,
+            "black" => !hit(),
+            "white" => hit(),
+            _ => true,
+        }
+    }
+
+    pub fn allows_process(&self, name: &str) -> bool {
+        let n = name.to_lowercase();
+        let n = n.trim_end_matches(".exe");
+        let hit = || self.list.iter().any(|e| e.trim_end_matches(".exe") == n);
+        match self.mode.as_str() {
+            "forbid" => false,
+            "black" => !hit(),
+            "white" => hit(),
+            _ => true,
+        }
+    }
+}
+
+const PROXY_PORT: u16 = 47830;
+static URL_FILTER: OnceLock<Arc<Mutex<Filter>>> = OnceLock::new();
+
+/// Apply a web filter: starts a local filtering proxy and points the system proxy at it.
+pub fn set_url_filter(f: Filter) -> Result<()> {
+    let enable = f.mode != "allow";
+    let shared = URL_FILTER.get_or_init(|| {
+        let s = Arc::new(Mutex::new(Filter::default()));
+        let s2 = s.clone();
+        std::thread::spawn(move || proxy_server(s2));
+        s
+    });
+    *shared.lock().unwrap() = f;
+    set_system_proxy(enable)
+}
+
+fn proxy_server(filter: Arc<Mutex<Filter>>) {
+    let Ok(l) = TcpListener::bind(("127.0.0.1", PROXY_PORT)) else {
+        eprintln!("proxy port busy");
+        return;
+    };
+    for c in l.incoming().flatten() {
+        let f = filter.clone();
+        std::thread::spawn(move || {
+            proxy_conn(c, f).ok();
+        });
+    }
+}
+
+fn proxy_conn(mut c: TcpStream, filter: Arc<Mutex<Filter>>) -> Result<()> {
+    c.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+        if c.read(&mut b)? == 0 {
+            return Ok(());
+        }
+        head.push(b[0]);
+    }
+    let text = String::from_utf8_lossy(&head).to_string();
+    let mut parts = text.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let (host, port, connect) = if method.eq_ignore_ascii_case("CONNECT") {
+        let (h, p) = target.rsplit_once(':').unwrap_or((target, "443"));
+        (h.to_string(), p.parse().unwrap_or(443), true)
+    } else {
+        let rest = target.strip_prefix("http://").unwrap_or(target);
+        let hp = rest.split('/').next().unwrap_or("");
+        let (h, p) = hp.rsplit_once(':').map(|(h, p)| (h, p.parse().unwrap_or(80))).unwrap_or((hp, 80));
+        (h.to_string(), p, false)
+    };
+    if host.is_empty() || !filter.lock().unwrap().allows_host(&host) {
+        let body = "<h2>Blocked by your teacher</h2>";
+        write!(c, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+        return Ok(());
+    }
+    let mut up = TcpStream::connect((host.as_str(), port))?;
+    if connect {
+        c.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
+    } else {
+        up.write_all(&head)?;
+    }
+    c.set_read_timeout(None)?;
+    let (mut c2, mut up2) = (c.try_clone()?, up.try_clone()?);
+    let t = std::thread::spawn(move || {
+        std::io::copy(&mut up2, &mut c2).ok();
+        c2.shutdown(std::net::Shutdown::Both).ok();
+    });
+    std::io::copy(&mut c, &mut up).ok();
+    up.shutdown(std::net::Shutdown::Both).ok();
+    t.join().ok();
+    Ok(())
+}
+
+fn set_system_proxy(on: bool) -> Result<()> {
+    let addr = format!("127.0.0.1:{PROXY_PORT}");
+    #[cfg(windows)]
+    {
+        let k = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+        run("reg", &["add", k, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", if on { "1" } else { "0" }, "/f"])?;
+        if on {
+            run("reg", &["add", k, "/v", "ProxyServer", "/t", "REG_SZ", "/d", &addr, "/f"])?;
+            run("reg", &["add", k, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", "<local>", "/f"])?;
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = command("networksetup", &["-listallnetworkservices"]).output()?;
+        for svc in String::from_utf8_lossy(&out.stdout).lines().skip(1).filter(|l| !l.starts_with('*')) {
+            for kind in ["web", "secureweb"] {
+                if on {
+                    run("networksetup", &[&format!("-set{kind}proxy"), svc, "127.0.0.1", &PROXY_PORT.to_string()]).ok();
+                } else {
+                    run("networksetup", &[&format!("-set{kind}proxystate"), svc, "off"]).ok();
+                }
+            }
+        }
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = &addr;
+        let g = |a: &[&str]| run("gsettings", a);
+        if on {
+            for p in ["http", "https"] {
+                g(&["set", &format!("org.gnome.system.proxy.{p}"), "host", "127.0.0.1"])?;
+                g(&["set", &format!("org.gnome.system.proxy.{p}"), "port", &PROXY_PORT.to_string()])?;
+            }
+            g(&["set", "org.gnome.system.proxy", "mode", "manual"])
+        } else {
+            g(&["set", "org.gnome.system.proxy", "mode", "none"])
+        }
+    }
+}
+
+static PROC_FILTER: OnceLock<Arc<Mutex<Filter>>> = OnceLock::new();
+
+/// Processes of the desktop session that a "forbid all"/white list must never kill.
+const KEEP: &[&str] = &[
+    "explorer", "msedgewebview2", "conhost", "dwm", "sihost", "taskhostw", "ctfmon", "runtimebroker", "searchhost",
+    "startmenuexperiencehost", "shellexperiencehost", "textinputhost", "applicationframehost", "dllhost", "svchost",
+    "lockapp", "systemsettings", "securityhealthsystray", "finder", "dock", "systemuiserver", "loginwindow",
+    "windowserver", "controlcenter", "gnome-shell", "xorg", "xwayland", "systemd", "dbus-daemon", "pipewire",
+    "wireplumber", "pulseaudio", "gnome-session-binary", "plasmashell", "kwin_x11", "kwin_wayland", "webkitwebprocess",
+    "webkitnetworkprocess",
+];
+
+/// Kill programs the filter forbids, checking every 2 s. Only touches this user's processes.
+pub fn set_process_filter(f: Filter) {
+    let shared = PROC_FILTER.get_or_init(|| {
+        let s = Arc::new(Mutex::new(Filter::default()));
+        let s2 = s.clone();
+        std::thread::spawn(move || {
+            let mut sys = sysinfo::System::new();
+            let me = sysinfo::get_current_pid().ok();
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let f = s2.lock().unwrap().clone();
+                if f.mode == "allow" {
+                    continue;
+                }
+                sys.refresh_processes();
+                let my_uid = me.and_then(|p| sys.process(p)).and_then(|p| p.user_id().cloned());
+                for (pid, p) in sys.processes() {
+                    let name = p.name().to_lowercase();
+                    let base = name.trim_end_matches(".exe");
+                    if Some(*pid) == me || p.parent() == me || KEEP.contains(&base) || base.starts_with("lanlab") {
+                        continue;
+                    }
+                    if my_uid.is_some() && p.user_id() != my_uid.as_ref() {
+                        continue;
+                    }
+                    if !f.allows_process(&name) {
+                        p.kill();
+                    }
+                }
+            }
+        });
+        s
+    });
+    *shared.lock().unwrap() = f;
+}
+
+// ---------- files ----------
+
+/// Plain text of a .docx (paragraphs separated by newlines).
+pub fn docx_text(path: &Path) -> Result<String> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut xml = String::new();
+    z.by_name("word/document.xml")?.read_to_string(&mut xml)?;
+    let xml = xml.replace("</w:p>", "\n").replace("<w:tab/>", "\t").replace("<w:br/>", "\n");
+    let mut out = String::with_capacity(xml.len() / 4);
+    let mut in_tag = false;
+    for ch in xml.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    Ok(out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"))
+}
+
+/// HTTP download with progress (done, total).
+pub fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+    let resp = ureq::get(url).call()?;
+    let total = resp.header("Content-Length").and_then(|s| s.parse().ok()).unwrap_or(0);
+    if let Some(d) = dest.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = dest.with_extension("part");
+    let mut f = std::fs::File::create(&tmp)?;
+    let mut r = resp.into_reader();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut done = 0u64;
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        f.write_all(&buf[..n])?;
+        done += n as u64;
+        progress(done, total);
+    }
+    drop(f);
+    std::fs::rename(tmp, dest)?;
+    Ok(())
+}
+
+/// Keep only a plain file name (drops directories, `..`, drive letters).
+pub fn safe_name(name: &str) -> String {
+    let n = name.rsplit(['/', '\\']).next().unwrap_or("").replace(':', "_");
+    if n.is_empty() || n == "." || n == ".." {
+        "file".into()
+    } else {
+        n
+    }
+}
+
+/// Join a relative path from the network under `base`, refusing to escape it.
+pub fn safe_join(base: &Path, rel: &str) -> std::path::PathBuf {
+    let mut p = base.to_path_buf();
+    for part in rel.split(['/', '\\']) {
+        if !part.is_empty() && part != "." && part != ".." && !part.contains(':') {
+            p.push(part);
+        }
+    }
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filters() {
+        let f = Filter { mode: "black".into(), list: vec!["youtube.com".into()] };
+        assert!(!f.allows_host("www.youtube.com"));
+        assert!(!f.allows_host("YouTube.com"));
+        assert!(f.allows_host("notyoutube.com"));
+        let w = Filter { mode: "white".into(), list: vec!["https://www.wikipedia.org/".into()] };
+        assert!(w.allows_host("en.wikipedia.org"));
+        assert!(!w.allows_host("google.com"));
+        let p = Filter { mode: "black".into(), list: vec!["notepad.exe".into()] };
+        assert!(!p.allows_process("Notepad.exe"));
+        assert!(p.allows_process("calc.exe"));
+    }
+    #[test]
+    fn paths_cannot_escape() {
+        let b = Path::new("/base");
+        assert_eq!(safe_join(b, "../../etc/passwd"), Path::new("/base/etc/passwd"));
+        assert_eq!(safe_join(b, "C:\\x\\y.txt"), Path::new("/base/x/y.txt"));
+        assert_eq!(safe_name("..\\..\\evil.exe"), "evil.exe");
+        assert_eq!(safe_name(".."), "file");
+    }
+}

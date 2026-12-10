@@ -1,0 +1,706 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Teacher console backend: accepts authenticated student connections, fans
+//! commands out to them, serves media over HTTP and runs the audio/video engines.
+//! Almost all classroom logic lives in the React UI; this is the transport.
+
+use labcore::{audio::Audio, auth, net, sys, video::Caster, video::VideoTx, CONTROL_PORT, HTTP_PORT};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tokio::sync::mpsc;
+
+type Res<T> = Result<T, String>;
+fn er<E: std::fmt::Display>(x: E) -> String {
+    x.to_string()
+}
+
+type Out = mpsc::Sender<(Value, net::Bin)>;
+type Shares = Arc<Mutex<HashMap<String, PathBuf>>>;
+
+struct Conn {
+    tx: Out,
+    gen: u64,
+}
+
+#[derive(Clone)]
+struct Session {
+    channel: u8,
+    key: String,
+    teacher: String,
+    course: String,
+}
+
+struct Engines {
+    audio: Audio,
+    vtx: Arc<VideoTx>,
+}
+
+struct St {
+    cfg: Mutex<Value>,
+    cfg_path: PathBuf,
+    session: Mutex<Option<Session>>,
+    engines: OnceLock<Engines>,
+    conns: Mutex<HashMap<String, Conn>>,
+    thumbs: Mutex<HashMap<String, Vec<u8>>>,
+    shot: Mutex<Vec<u8>>,
+    caster: Mutex<Option<Caster>>,
+    shares: Shares,
+    upload_dirs: Mutex<HashMap<String, PathBuf>>,
+    uploads: Mutex<HashMap<(String, String), std::fs::File>>,
+    beacon: Arc<Mutex<Value>>,
+}
+
+static CONN_GEN: AtomicU64 = AtomicU64::new(1);
+
+impl St {
+    fn save(&self) -> Res<()> {
+        let c = self.cfg.lock().unwrap();
+        if let Some(d) = self.cfg_path.parent() {
+            std::fs::create_dir_all(d).map_err(er)?;
+        }
+        std::fs::write(&self.cfg_path, serde_json::to_vec_pretty(&*c).map_err(er)?).map_err(er)
+    }
+    fn engines(&self) -> Res<&Engines> {
+        self.engines.get().ok_or_else(|| "not logged in".into())
+    }
+    fn targets(&self, ids: &[String]) -> Vec<Out> {
+        let c = self.conns.lock().unwrap();
+        if ids.is_empty() {
+            c.values().map(|c| c.tx.clone()).collect()
+        } else {
+            ids.iter().filter_map(|i| c.get(i)).map(|c| c.tx.clone()).collect()
+        }
+    }
+}
+
+fn default_cfg() -> Value {
+    let salt = auth::random_key(16);
+    json!({
+        "salt": salt, "key": auth::random_key(8), "channel": 1, "teacher": "Teacher", "course": "English",
+        "accounts": [{"name": "admin", "desc": "Administrator", "hash": auth::hash_password(&salt, ""), "perms": "*", "disabled": false}],
+        "settings": {}, "layout": {}, "groups": [], "commands": [], "urls": []
+    })
+}
+
+fn docs_dir(kind: &str) -> PathBuf {
+    let base = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| PathBuf::from(h).join("Documents"))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("LanLab").join(kind)
+}
+
+// ---------------- config & login ----------------
+
+#[tauri::command]
+fn cfg_get(st: State<St>) -> Value {
+    let mut c = st.cfg.lock().unwrap().clone();
+    if let Some(a) = c["accounts"].as_array_mut() {
+        for x in a {
+            x.as_object_mut().map(|o| o.remove("hash"));
+        }
+    }
+    c.as_object_mut().map(|o| o.remove("salt"));
+    c
+}
+
+/// Merge top-level keys (UI-owned settings, layout, groups, ...). Secrets are not writable here.
+#[tauri::command]
+fn cfg_set(st: State<St>, patch: Value) -> Res<()> {
+    {
+        let mut c = st.cfg.lock().unwrap();
+        for (k, v) in patch.as_object().ok_or("patch must be an object")? {
+            if !matches!(k.as_str(), "salt" | "accounts") {
+                c[k] = v.clone();
+            }
+        }
+    }
+    st.save()
+}
+
+/// Replace accounts. An entry with `password` gets it hashed; without, it keeps its old hash.
+#[tauri::command]
+fn accounts_set(st: State<St>, accounts: Vec<Value>) -> Res<()> {
+    {
+        let mut c = st.cfg.lock().unwrap();
+        let salt = c["salt"].as_str().unwrap_or("").to_string();
+        let old: HashMap<String, Value> = c["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| Some((a["name"].as_str()?.to_string(), a["hash"].clone())))
+            .collect();
+        let mut out = vec![];
+        for mut a in accounts {
+            let name = a["name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                return Err("account name is empty".into());
+            }
+            let hash = match a.get("password").and_then(Value::as_str) {
+                Some(pw) => json!(auth::hash_password(&salt, pw)),
+                None => old.get(&name).cloned().unwrap_or(json!(auth::hash_password(&salt, ""))),
+            };
+            let o = a.as_object_mut().ok_or("bad account")?;
+            o.remove("password");
+            o.insert("hash".into(), hash);
+            out.push(a);
+        }
+        if !out.iter().any(|a| a["perms"] == "*" && a["disabled"] != true) {
+            return Err("keep at least one enabled administrator account".into());
+        }
+        c["accounts"] = json!(out);
+    }
+    st.save()
+}
+
+#[tauri::command]
+async fn login(app: AppHandle, user: String, password: String, course: String, channel: u8, teacher: String) -> Res<Value> {
+    let st = app.state::<St>();
+    if channel == 0 {
+        return Err("channel must be 1-255".into());
+    }
+    let (perms, key) = {
+        let mut c = st.cfg.lock().unwrap();
+        let salt = c["salt"].as_str().unwrap_or("").to_string();
+        let acc = c["accounts"]
+            .as_array()
+            .and_then(|a| a.iter().find(|a| a["name"] == user.as_str() && a["disabled"] != true))
+            .filter(|a| a["hash"].as_str() == Some(&auth::hash_password(&salt, &password)))
+            .cloned()
+            .ok_or("Wrong user name or password")?;
+        c["channel"] = json!(channel);
+        c["course"] = json!(course);
+        c["teacher"] = json!(teacher);
+        (acc["perms"].clone(), c["key"].as_str().unwrap_or("").to_string())
+    };
+    st.save()?;
+    *st.session.lock().unwrap() = Some(Session { channel, key: key.clone(), teacher: teacher.clone(), course: course.clone() });
+    *st.beacon.lock().unwrap() = json!({"lanlab": 1, "ch": channel, "teacher": teacher, "course": course, "port": CONTROL_PORT});
+    let ip = net::primary_ip();
+    if let Some(e) = st.engines.get() {
+        e.audio.set_channel(channel);
+        e.vtx.set_channel(channel);
+    } else {
+        let listener = tokio::net::TcpListener::bind(("0.0.0.0", CONTROL_PORT))
+            .await
+            .map_err(|e| format!("port {CONTROL_PORT} busy - is another teacher console running? ({e})"))?;
+        let audio = Audio::new(channel, ip).map_err(er)?;
+        let vtx = Arc::new(VideoTx::new(channel, ip).map_err(er)?);
+        st.engines.set(Engines { audio, vtx }).ok();
+        net::spawn_beacon(st.beacon.clone(), Default::default());
+        let a = app.clone();
+        tauri::async_runtime::spawn(async move {
+            while let Ok((s, peer)) = listener.accept().await {
+                let a = a.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = handle_conn(a, s, peer).await {
+                        eprintln!("student {peer}: {e}");
+                    }
+                });
+            }
+        });
+        tauri::async_runtime::spawn(http_server(st.shares.clone()));
+    }
+    Ok(json!({"perms": perms, "ip": ip.to_string(), "key": key}))
+}
+
+// ---------------- student connections ----------------
+
+async fn handle_conn(app: AppHandle, s: tokio::net::TcpStream, peer: SocketAddr) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    let to = Duration::from_secs(10);
+    s.set_nodelay(true)?;
+    let (mut r, mut w) = s.into_split();
+    let hello = tokio::time::timeout(to, net::read_frame(&mut r)).await??.msg;
+    let sess = app.state::<St>().session.lock().unwrap().clone().ok_or_else(|| anyhow::anyhow!("no session"))?;
+    ensure!(hello["t"] == "hello" && hello["ch"].as_u64() == Some(sess.channel as u64), "wrong channel");
+    let ns = hello["nonce"].as_str().unwrap_or("");
+    let nt = auth::nonce();
+    let welcome = json!({"t": "welcome", "proof": auth::proof(&sess.key, "T", ns), "nonce": nt,
+        "teacher": sess.teacher, "course": sess.course, "http": HTTP_PORT});
+    net::write_frame(&mut w, &welcome, &[]).await?;
+    let a = tokio::time::timeout(to, net::read_frame(&mut r)).await??.msg;
+    ensure!(a["t"] == "auth" && auth::verify(&sess.key, "S", &nt, a["proof"].as_str().unwrap_or("")), "bad classroom key");
+    let id: String = hello["mid"].as_str().unwrap_or("").chars().filter(char::is_ascii_alphanumeric).take(32).collect();
+    ensure!(!id.is_empty(), "missing machine id");
+
+    let (tx, mut rx) = mpsc::channel::<(Value, net::Bin)>(512);
+    let gen = CONN_GEN.fetch_add(1, Ordering::Relaxed);
+    let st = app.state::<St>();
+    st.conns.lock().unwrap().insert(id.clone(), Conn { tx: tx.clone(), gen });
+    let writer = tauri::async_runtime::spawn(async move {
+        while let Some((m, b)) = rx.recv().await {
+            if net::write_frame(&mut w, &m, &b).await.is_err() {
+                break;
+            }
+        }
+    });
+    let ping = tauri::async_runtime::spawn(async move {
+        let empty: net::Bin = Arc::default();
+        while tx.send((json!({"t": "ping"}), empty.clone())).await.is_ok() {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+    let mut info = hello.clone();
+    info["ip"] = json!(peer.ip().to_string());
+    info.as_object_mut().map(|o| o.remove("nonce"));
+    app.emit("student", json!({"ev": "join", "id": id, "info": info})).ok();
+
+    while let Ok(Ok(f)) = tokio::time::timeout(Duration::from_secs(30), net::read_frame(&mut r)).await {
+        on_student_msg(&app, &id, f);
+    }
+
+    ping.abort();
+    writer.abort();
+    let mine = {
+        let mut c = st.conns.lock().unwrap();
+        let mine = c.get(&id).is_some_and(|c| c.gen == gen);
+        if mine {
+            c.remove(&id);
+        }
+        mine
+    };
+    if mine {
+        app.emit("student", json!({"ev": "leave", "id": id})).ok();
+    }
+    Ok(())
+}
+
+fn on_student_msg(app: &AppHandle, id: &str, f: net::Frame) {
+    let st = app.state::<St>();
+    match f.msg["t"].as_str().unwrap_or("") {
+        "pong" => {}
+        "thumb" => {
+            st.thumbs.lock().unwrap().insert(id.to_string(), f.bin);
+            app.emit("thumb", id).ok();
+        }
+        "upload" => {
+            if let Err(e) = receive_upload(app, id, &f) {
+                app.emit("toast", format!("Receiving file failed: {e}")).ok();
+            }
+        }
+        _ => {
+            app.emit("msg", json!({"id": id, "msg": f.msg})).ok();
+        }
+    }
+}
+
+/// A file from a student (submitted file, oral exam recording, oral answer...).
+fn receive_upload(app: &AppHandle, id: &str, f: &net::Frame) -> anyhow::Result<()> {
+    use std::io::Write;
+    let st = app.state::<St>();
+    let m = &f.msg;
+    let kind = sys::safe_name(m["kind"].as_str().unwrap_or("Submitted"));
+    let dir = st.upload_dirs.lock().unwrap().get(&kind).cloned().unwrap_or_else(|| docs_dir(&kind));
+    let who = sys::safe_name(m["who"].as_str().unwrap_or(id));
+    let path = dir.join(&who).join(sys::safe_name(m["name"].as_str().unwrap_or("file")));
+    let key = (id.to_string(), m["tid"].as_str().unwrap_or("").to_string());
+    let mut ups = st.uploads.lock().unwrap();
+    if m["off"].as_u64() == Some(0) {
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        ups.insert(key.clone(), std::fs::File::create(&path)?);
+    }
+    let file = ups.get_mut(&key).ok_or_else(|| anyhow::anyhow!("upload chunk without start"))?;
+    file.write_all(&f.bin)?;
+    if m["last"] == true {
+        ups.remove(&key);
+        app.emit("msg", json!({"id": id, "msg": {"t": "uploaded", "kind": kind, "path": path, "meta": m["meta"]}})).ok();
+    }
+    Ok(())
+}
+
+// ---------------- sending ----------------
+
+#[tauri::command]
+fn send(st: State<St>, ids: Vec<String>, msg: Value) -> Res<usize> {
+    if !msg["t"].is_string() {
+        return Err("message without type".into());
+    }
+    let empty: net::Bin = Arc::default();
+    let t = st.targets(&ids);
+    for tx in &t {
+        tx.try_send((msg.clone(), empty.clone())).ok();
+    }
+    Ok(t.len())
+}
+
+fn walk(p: &Path, rel: String, out: &mut Vec<(PathBuf, String, u64)>) {
+    if p.is_dir() {
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            walk(&e.path(), format!("{rel}/{}", e.file_name().to_string_lossy()), out);
+        }
+    } else if let Ok(m) = p.metadata() {
+        out.push((p.to_path_buf(), rel, m.len()));
+    }
+}
+
+/// Send files/folders to students' `dest` folder (empty = their default). Progress via "xfer" events.
+#[tauri::command]
+fn send_files(app: AppHandle, st: State<St>, ids: Vec<String>, paths: Vec<String>, dest: String, open: bool) -> Res<String> {
+    let tid = auth::nonce()[..10].to_string();
+    let txs = st.targets(&ids);
+    let mut files = vec![];
+    for p in &paths {
+        let p = PathBuf::from(p);
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        walk(&p, name, &mut files);
+    }
+    let total: u64 = files.iter().map(|f| f.2).sum();
+    let t = tid.clone();
+    tauri::async_runtime::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut done = 0u64;
+        for (abs, rel, size) in files {
+            let Ok(mut f) = tokio::fs::File::open(&abs).await else { continue };
+            let mut off = 0u64;
+            loop {
+                let mut buf = vec![0u8; 256 * 1024];
+                let n = f.read(&mut buf).await.unwrap_or(0);
+                buf.truncate(n);
+                let last = n == 0 || off + n as u64 >= size;
+                let msg = json!({"t": "file", "tid": t, "rel": rel, "size": size, "off": off, "last": last, "dest": dest, "open": open});
+                let bin: net::Bin = Arc::new(buf);
+                for tx in &txs {
+                    tx.send((msg.clone(), bin.clone())).await.ok();
+                }
+                off += n as u64;
+                done += n as u64;
+                app.emit("xfer", json!({"tid": t, "done": done, "total": total})).ok();
+                if last {
+                    break;
+                }
+            }
+        }
+        app.emit("xfer", json!({"tid": t, "done": total, "total": total, "finished": true})).ok();
+    });
+    Ok(tid)
+}
+
+// ---------------- audio / video ----------------
+
+#[tauri::command]
+fn audio_routes(st: State<St>, listen: Vec<u8>, talk: Vec<u8>) -> Res<()> {
+    st.engines()?.audio.set_routes(&listen, &talk);
+    Ok(())
+}
+
+#[tauri::command]
+fn audio_devices() -> Vec<String> {
+    Audio::input_devices()
+}
+
+#[tauri::command]
+fn audio_input(st: State<St>, name: Option<String>) -> Res<()> {
+    st.engines()?.audio.set_input(name);
+    Ok(())
+}
+
+#[tauri::command]
+fn audio_gain(st: State<St>, mic: f32, speaker: f32) -> Res<()> {
+    st.engines()?.audio.set_gain(mic, speaker);
+    Ok(())
+}
+
+#[tauri::command]
+fn audio_level(st: State<St>) -> f32 {
+    st.engines.get().map(|e| e.audio.level()).unwrap_or(0.0)
+}
+
+#[tauri::command]
+fn rec_start(st: State<St>, path: Option<String>) -> Res<String> {
+    let p = path.map(PathBuf::from).unwrap_or_else(|| {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        docs_dir("Recordings").join(format!("lesson-{ts}.wav"))
+    });
+    st.engines()?.audio.record_start(&p).map_err(er)?;
+    Ok(p.to_string_lossy().into())
+}
+
+#[tauri::command]
+fn rec_stop(st: State<St>) -> Res<()> {
+    st.engines()?.audio.record_stop().map_err(er)
+}
+
+#[tauri::command]
+fn cast_start(st: State<St>, group: u8, fps: u32, max_w: u32, quality: u8, monitor: usize) -> Res<()> {
+    let vtx = st.engines()?.vtx.clone();
+    *st.caster.lock().unwrap() = Some(Caster::start(vtx, group, fps, max_w, quality, monitor));
+    Ok(())
+}
+
+#[tauri::command]
+fn cast_stop(st: State<St>) {
+    st.caster.lock().unwrap().take();
+}
+
+/// Camera frame (JPEG body) from the UI's getUserMedia canvas; header `group`.
+#[tauri::command]
+fn push_frame(st: State<St>, request: tauri::ipc::Request) -> Res<()> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else { return Err("expected raw JPEG body".into()) };
+    let g = request.headers().get("group").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(0);
+    st.engines()?.vtx.send(g, data);
+    Ok(())
+}
+
+// ---------------- media http ----------------
+
+async fn http_server(shares: Shares) {
+    use axum::{extract, http, response::IntoResponse, routing::get};
+    use tower::ServiceExt;
+    async fn serve(
+        extract::State(sh): extract::State<Shares>,
+        extract::Path((tok, _name)): extract::Path<(String, String)>,
+        req: extract::Request,
+    ) -> axum::response::Response {
+        let Some(p) = sh.lock().unwrap().get(&tok).cloned() else { return http::StatusCode::NOT_FOUND.into_response() };
+        let mut r = match tower_http::services::ServeFile::new(p).oneshot(req).await {
+            Ok(r) => r.map(axum::body::Body::new).into_response(),
+            Err(e) => match e {},
+        };
+        r.headers_mut().insert(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, http::HeaderValue::from_static("*"));
+        r
+    }
+    let app = axum::Router::new().route("/f/{token}/{*name}", get(serve)).with_state(shares);
+    match tokio::net::TcpListener::bind(("0.0.0.0", HTTP_PORT)).await {
+        Ok(l) => {
+            axum::serve(l, app).await.ok();
+        }
+        Err(e) => eprintln!("http port {HTTP_PORT}: {e}"),
+    }
+}
+
+fn pct(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+/// Publish a local file; returns its path on the media server ("/f/<token>/<name>").
+#[tauri::command]
+fn share(st: State<St>, path: String) -> Res<String> {
+    let p = PathBuf::from(&path);
+    if !p.is_file() {
+        return Err(format!("not a file: {path}"));
+    }
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut sh = st.shares.lock().unwrap();
+    let tok = sh.iter().find(|(_, v)| **v == p).map(|(k, _)| k.clone()).unwrap_or_else(|| auth::nonce()[..12].to_string());
+    sh.insert(tok.clone(), p);
+    Ok(format!("/f/{tok}/{}", pct(&name)))
+}
+
+// ---------------- misc ----------------
+
+#[tauri::command]
+fn local_ip() -> String {
+    net::primary_ip().to_string()
+}
+
+#[tauri::command]
+fn wol(macs: Vec<String>) -> Res<()> {
+    for m in macs {
+        sys::wake_on_lan(&m).map_err(er)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn read_text(path: String) -> Res<String> {
+    let p = Path::new(&path);
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx")) {
+        return sys::docx_text(p).map_err(er);
+    }
+    std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(er)
+}
+
+#[tauri::command]
+fn write_text(path: String, text: String) -> Res<()> {
+    let p = Path::new(&path);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(er)?;
+    }
+    std::fs::write(p, text).map_err(er)
+}
+
+/// Raw body write (screen recordings); header `path` is percent-encoded.
+#[tauri::command]
+fn write_blob(request: tauri::ipc::Request) -> Res<()> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else { return Err("expected raw body".into()) };
+    let enc = request.headers().get("path").and_then(|v| v.to_str().ok()).ok_or("missing path")?;
+    let mut bytes = vec![];
+    let b = enc.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).map_err(er)?, 16).map_err(er)?);
+            i += 3;
+        } else {
+            bytes.push(b[i]);
+            i += 1;
+        }
+    }
+    let path = PathBuf::from(String::from_utf8(bytes).map_err(er)?);
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(er)?;
+    }
+    std::fs::write(path, data).map_err(er)
+}
+
+#[tauri::command]
+fn list_dir(path: String) -> Res<Vec<Value>> {
+    let mut v: Vec<Value> = std::fs::read_dir(&path)
+        .map_err(er)?
+        .flatten()
+        .map(|e| {
+            let m = e.metadata().ok();
+            json!({"name": e.file_name().to_string_lossy(), "path": e.path(), "dir": m.as_ref().is_some_and(|m| m.is_dir()),
+                   "size": m.as_ref().map(|m| m.len()).unwrap_or(0)})
+        })
+        .collect();
+    v.sort_by_key(|x| x["name"].as_str().unwrap_or("").to_lowercase());
+    Ok(v)
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Res<()> {
+    sys::open(&path).map_err(er)
+}
+
+#[tauri::command]
+fn default_dir(kind: String) -> String {
+    let d = docs_dir(&sys::safe_name(&kind));
+    std::fs::create_dir_all(&d).ok();
+    d.to_string_lossy().into()
+}
+
+#[tauri::command]
+fn set_upload_dir(st: State<St>, kind: String, dir: String) {
+    st.upload_dirs.lock().unwrap().insert(sys::safe_name(&kind), PathBuf::from(dir));
+}
+
+/// Capture the teacher's screen for the ePointer background (served at lab://localhost/shot).
+#[tauri::command]
+async fn screenshot(app: AppHandle) -> Res<()> {
+    let j = tauri::async_runtime::spawn_blocking(|| labcore::video::screenshot_jpeg(0, 3840, 85)).await.map_err(er)?.map_err(er)?;
+    *app.state::<St>().shot.lock().unwrap() = j;
+    Ok(())
+}
+
+#[tauri::command]
+fn monitors() -> usize {
+    labcore::video::monitor_count()
+}
+
+#[derive(serde::Deserialize)]
+struct WinOpts {
+    label: String,
+    url: String,
+    title: String,
+    #[serde(default)]
+    full: bool,
+    #[serde(default)]
+    transparent: bool,
+    #[serde(default)]
+    top: bool,
+    #[serde(default = "yes")]
+    decorations: bool,
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+}
+fn yes() -> bool {
+    true
+}
+
+#[tauri::command]
+async fn open_window(app: AppHandle, o: WinOpts) -> Res<()> {
+    if let Some(w) = app.get_webview_window(&o.label) {
+        w.show().ok();
+        w.set_focus().ok();
+        return Ok(());
+    }
+    let mut b = WebviewWindowBuilder::new(&app, &o.label, WebviewUrl::App(o.url.into()))
+        .title(o.title)
+        .inner_size(o.width.unwrap_or(1200.0), o.height.unwrap_or(800.0))
+        .fullscreen(o.full)
+        .always_on_top(o.top)
+        .decorations(o.decorations)
+        .center();
+    #[cfg(not(target_os = "macos"))]
+    {
+        b = b.transparent(o.transparent);
+    }
+    b.build().map_err(er)?;
+    Ok(())
+}
+
+fn main() {
+    let cfg_dir = dirs_config().join("LanLabTeacher");
+    let cfg_path = cfg_dir.join("teacher.json");
+    let cfg = std::fs::read(&cfg_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(default_cfg);
+    let st = St {
+        cfg: Mutex::new(cfg),
+        cfg_path,
+        session: Mutex::new(None),
+        engines: OnceLock::new(),
+        conns: Mutex::default(),
+        thumbs: Mutex::default(),
+        shot: Mutex::default(),
+        caster: Mutex::default(),
+        shares: Shares::default(),
+        upload_dirs: Mutex::default(),
+        uploads: Mutex::default(),
+        beacon: Arc::new(Mutex::new(json!({}))),
+    };
+    st.save().ok();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(st)
+        .register_uri_scheme_protocol("lab", |ctx, req| {
+            let st = ctx.app_handle().state::<St>();
+            let path = req.uri().path().trim_start_matches('/');
+            let body = match path.split_once('/') {
+                Some(("thumb", id)) => st.thumbs.lock().unwrap().get(id).cloned(),
+                _ if path == "shot" => Some(st.shot.lock().unwrap().clone()),
+                _ => None,
+            };
+            let b = tauri::http::Response::builder().header("Cache-Control", "no-store").header("Access-Control-Allow-Origin", "*");
+            match body {
+                Some(j) if !j.is_empty() => b.header("Content-Type", "image/jpeg").body(j),
+                _ => b.status(404).body(vec![]),
+            }
+            .unwrap()
+        })
+        .on_window_event(|w, ev| {
+            if w.label() == "main" && matches!(ev, tauri::WindowEvent::Destroyed) {
+                w.app_handle().exit(0);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            cfg_get, cfg_set, accounts_set, login, send, send_files, audio_routes, audio_devices, audio_input, audio_gain,
+            audio_level, rec_start, rec_stop, cast_start, cast_stop, push_frame, share, local_ip, wol, read_text,
+            write_text, write_blob, list_dir, open_path, default_dir, set_upload_dir, screenshot, monitors, open_window
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running LanLab Teacher");
+}
+
+/// Per-user config folder without pulling in a crate.
+fn dirs_config() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    base.unwrap_or_else(std::env::temp_dir)
+}

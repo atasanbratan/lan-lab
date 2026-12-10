@@ -1,0 +1,20 @@
+[workspace]
+members = ["crates/labcore", "crates/teacher", "crates/student"]
+resolver = "2"
+
+[workspace.dependencies]
+labcore = { path = "crates/labcore" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
+tauri-build = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[profile.dev.package."*"]
+# audio resampling and JPEG encoding are far too slow unoptimized
+opt-level = 2
+
+[profile.release]
+lto = "thin"
