@@ -17,6 +17,10 @@ group `mcast_addr(78, ch, CLASS)`, each payload `LLNT` + id + u32 seq. Students 
 after the last expected packet and reply `{"t":"nettest_r","id","audio":n,"video":n}`.
 Dialog: table per student with audio %, video %, verdict (≥ 98 % OK, ≥ 90 % "weak", else "fails — check IGMP / cable").
 Pure helper (frontend/src/teacher/nettest.ts): `export function verdict(received: number, sent: number): "ok"|"weak"|"fail"`.
+*Implementation:* packets go to UDP ports `AUDIO_PORT` / `VIDEO_PORT`, starting ~0.5 s after the `nettest` message,
+one audio + one video packet every `ms`; seq is 0-based. Students count on separate sockets (the normal receivers
+ignore `LLNT`). Shared code: `labcore::nettest::{new_id, packet, parse, send, receive}`; teacher command
+`nettest(ids, count, ms) -> id`.
 
 ## 3. Diagnostics export
 Teacher: Settings → About → **Export diagnostics…** → save dialog → zip with: `teacher.log` (last 5 MB),
@@ -25,6 +29,17 @@ Teacher: Settings → About → **Export diagnostics…** → save dialog → zi
 Student tray (admin) **Export diagnostics** → zip with `studentd.log`, `agent.log`, `config.json` without `key`/`salt`/`admin`.
 Rust helper in labcore: `pub fn redact_config(v: &serde_json::Value) -> serde_json::Value` (module `labcore::diag`)
 removing keys `key`, `salt`, `admin`, `hash`, `password` at any depth.
+
+*Addition (implementation):* the agent gets the service's part over a new IPC request (stage 1 §2.3 table):
+| t | fields | reply |
+|---|---|---|
+| `svc_diag` | `admin` | `svc_diag_r {ok, error?, log, config}` — `log` = last 2 MB of `studentd.log` (incl. `studentd.log.1`) as a string, `config` = `redact_config(service config)`; wrong `admin` ⇒ `ok:false`, no `log`/`config` |
+
+Logs: teacher `teacher.log` (rotated to `teacher.log.1` at 5 MB) next to `teacher.json`; agent `agent.log`
+(`agent-<n>.log` for `LANLAB_PROFILE=n`, rotated at 1 MB) in `%APPDATA%\LanLabStudent` / `~/.config/LanLabStudent`;
+service `studentd.log` as in stage 1. Shared helpers in `labcore::diag`: `init_log(path, max)`, `log(line)`,
+`log_tail(path, max) -> Vec<u8>`, `write_zip(path, &[(name, bytes)])`. The teacher's `config.json` also drops seat
+nicknames (`layout.*.nick`).
 
 ## 4. Feature completeness
 Every toolbar tool, right-panel function, context-menu item, dialog and student view from stage 0 must work end to end

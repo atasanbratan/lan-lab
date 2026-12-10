@@ -3,7 +3,7 @@
 //! commands out to them, serves media over HTTP and runs the audio/video engines.
 //! Almost all classroom logic lives in the React UI; this is the transport.
 
-use labcore::{audio::Audio, auth, net, pair, secure, sys, video::Caster, video::VideoTx, CONTROL_PORT, HTTP_PORT};
+use labcore::{audio::Audio, auth, diag, logln, net, nettest, pair, secure, sys, video::Caster, video::VideoTx, CONTROL_PORT, HTTP_PORT};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -226,6 +226,7 @@ async fn login(app: AppHandle, user: String, password: String, course: String, t
     st.cfg.lock().unwrap()["channel"] = json!(channel);
     st.save()?;
     *st.session.lock().unwrap() = Some(Session { channel, key });
+    logln!("signed in, channel {channel}");
     st.refresh_beacon();
     let ip = net::primary_ip();
     if let Some(e) = st.engines.get() {
@@ -245,7 +246,7 @@ async fn login(app: AppHandle, user: String, password: String, course: String, t
                 let a = a.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = handle_conn(a, s, peer).await {
-                        eprintln!("student {peer}: {e}");
+                        logln!("student {peer}: {e:#}");
                     }
                 });
             }
@@ -306,6 +307,7 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
     info["ip"] = json!(peer.ip().to_string());
     info.as_object_mut().map(|o| o.remove("nonce"));
     app.emit("student", json!({"ev": "join", "id": id, "info": info})).ok();
+    logln!("student {peer} joined ({})", info["os"].as_str().unwrap_or("?"));
 
     while let Ok(Ok(f)) = tokio::time::timeout(Duration::from_secs(30), r.read_frame()).await {
         if f.msg["t"] == "info" {
@@ -334,6 +336,7 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
     };
     if mine {
         app.emit("student", json!({"ev": "leave", "id": id})).ok();
+        logln!("student {peer} left");
     }
     Ok(())
 }
@@ -593,7 +596,7 @@ async fn http_server(shares: Shares) {
         Ok(l) => {
             axum::serve(l, app).await.ok();
         }
-        Err(e) => eprintln!("http port {HTTP_PORT}: {e}"),
+        Err(e) => logln!("http port {HTTP_PORT}: {e}"),
     }
 }
 
@@ -615,6 +618,71 @@ fn share(st: State<St>, path: String) -> Res<String> {
     let tok = sh.iter().find(|(_, v)| **v == p).map(|(k, _)| k.clone()).unwrap_or_else(|| auth::nonce()[..12].to_string());
     sh.insert(tok.clone(), p);
     Ok(format!("/f/{tok}/{}", pct(&name)))
+}
+
+// ---------------- support ----------------
+
+/// Network test: tell the students, then send the numbered packets to this room's class groups.
+#[tauri::command]
+fn nettest(app: AppHandle, st: State<St>, ids: Vec<String>, count: u32, ms: u64) -> Res<String> {
+    let ch = st.session.lock().unwrap().as_ref().ok_or("sign in first")?.channel;
+    let (count, ms) = (count.clamp(1, 10_000), ms.clamp(1, 1000));
+    let id = nettest::new_id();
+    send(st, ids, json!({"t": "nettest", "id": id, "count": count, "ms": ms}))?;
+    let tid = id.clone();
+    std::thread::spawn(move || {
+        // give students time to join the groups
+        std::thread::sleep(Duration::from_millis(500));
+        if let Err(e) = nettest::send(ch, net::primary_ip(), &tid, count, ms) {
+            logln!("network test: {e}");
+            app.emit("toast", format!("Network test failed: {e}")).ok();
+        }
+    });
+    Ok(id)
+}
+
+/// "Export diagnostics": zip with the log, redacted config, versions, network and an anonymous
+/// student summary. `os` = OS of each online student (the UI knows them; no names or hosts).
+#[tauri::command]
+async fn diag_export(app: AppHandle, path: String, os: Vec<String>) -> Res<()> {
+    let st = app.state::<St>();
+    let mut cfg = diag::redact_config(&st.cfg.lock().unwrap());
+    // seat nicknames are student names
+    for v in cfg["layout"].as_object_mut().into_iter().flat_map(|l| l.values_mut()) {
+        v.as_object_mut().map(|o| o.remove("nick"));
+    }
+    let versions = format!(
+        "LanLab Teacher {}\nOS: {}\nWebView: {}\n",
+        labcore::VERSION,
+        sys::os_name(),
+        tauri::webview_version().unwrap_or_else(|e| format!("unknown ({e})"))
+    );
+    let channel = st.session.lock().unwrap().as_ref().map(|s| s.channel.to_string()).unwrap_or_else(|| "not signed in".into());
+    let mut network = format!("primary address: {}\nchannel: {channel}\ninterfaces:\n", net::primary_ip());
+    for (ip, mask) in net::lan_ipv4s() {
+        network += &format!("  {ip} / {mask}\n");
+    }
+    let seen = tauri::async_runtime::spawn_blocking(|| net::listen_beacons(Duration::from_millis(2500))).await.map_err(er)?;
+    network += &format!("beacons seen in 2.5 s: {}\n", seen.len());
+    for (ip, b) in seen {
+        network += &format!("  {ip} channel {} room {:?} kid {} pairing {}\n", b.ch, b.room, b.kid, b.pairing);
+    }
+    let mut by_os = std::collections::BTreeMap::<String, usize>::new();
+    for o in &os {
+        *by_os.entry(o.clone()).or_default() += 1;
+    }
+    let mut students = format!("online: {}\nconnections: {}\nOS:\n", os.len(), st.conns.lock().unwrap().len());
+    for (o, n) in by_os {
+        students += &format!("  {n} x {o}\n");
+    }
+    let files = [
+        ("teacher.log", diag::log_tail(&cfg_dir().join("teacher.log"), 5 << 20)),
+        ("config.json", serde_json::to_vec_pretty(&cfg).map_err(er)?),
+        ("versions.txt", versions.into_bytes()),
+        ("network.txt", network.into_bytes()),
+        ("students.txt", students.into_bytes()),
+    ];
+    diag::write_zip(Path::new(&path), &files).map_err(er)
 }
 
 // ---------------- misc ----------------
@@ -761,8 +829,9 @@ async fn open_window(app: AppHandle, o: WinOpts) -> Res<()> {
 }
 
 fn main() {
-    let cfg_dir = dirs_config().join("LanLabTeacher");
-    let cfg_path = cfg_dir.join("teacher.json");
+    let cfg_path = cfg_dir().join("teacher.json");
+    diag::init_log(&cfg_dir().join("teacher.log"), 5 << 20);
+    logln!("LanLab Teacher {} starting", labcore::VERSION);
     let mut cfg: Value = std::fs::read(&cfg_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(default_cfg);
     // stage-1 migration: short pre-encryption keys are replaced (students pair again)
     if cfg["key"].as_str().map_or(true, |k| k.len() < 64) {
@@ -815,10 +884,14 @@ fn main() {
             cfg_get, cfg_set, accounts_set, login, send, send_files, audio_routes, audio_devices, audio_input, audio_gain,
             audio_level, rec_start, rec_stop, cast_start, cast_stop, push_frame, share, local_ip, wol, read_text,
             write_text, write_blob, list_dir, open_path, default_dir, set_upload_dir, screenshot, monitors, open_window,
-            pairing_open, pairing_close
+            pairing_open, pairing_close, nettest, diag_export
         ])
         .run(tauri::generate_context!())
         .expect("error while running LanLab Teacher");
+}
+
+fn cfg_dir() -> PathBuf {
+    dirs_config().join("LanLabTeacher")
 }
 
 /// Per-user config folder without pulling in a crate.

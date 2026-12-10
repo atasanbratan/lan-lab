@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { BookOpen, FileUp, Hand, Headphones, MessageSquare, Mic, RefreshCw, Users, WifiOff } from "lucide-react";
 import "../shared/styles.css";
 import "./student.css";
-import { invoke, listen, pickFile } from "../shared/tauri";
+import { invoke, listen, pickFile, pickSave } from "../shared/tauri";
 import { confirm, Dialog, prompt, Prompts, toast, Toasts, useInterval, Vu } from "../shared/ui";
 import { S, set, showPanel, st, startStudent, toTeacher } from "./state";
 import { Views } from "./views";
@@ -240,6 +240,13 @@ async function tray(id: string) {
       toast(`LanLab Student ${st().svc?.version ?? ""} — ${st().svc?.host ?? ""}`);
       showPanel();
       break;
+    case "diag": {
+      const pw = await admin("Export diagnostics");
+      if (pw == null) return;
+      const p = await pickSave("lanlab-student-diagnostics.zip", [{ name: "Zip archive", extensions: ["zip"] }]);
+      if (p) invoke("diag_export", { admin: pw, path: p }).then(() => toast("Saved " + p)).catch((e) => toast(String(e), true));
+      break;
+    }
     case "quit": {
       if (!(await confirm("Exit LanLab Student", "Leave the class and close the program?"))) return;
       const pw = await admin("Exit");

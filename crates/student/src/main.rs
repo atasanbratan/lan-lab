@@ -2,14 +2,14 @@
 //! Student agent: UI, capture, input and media for the logged-in user. It talks to the
 //! LanLab service (`lanlab-studentd`) over local IPC; the service owns the teacher connection.
 
-use labcore::{audio::Audio, auth, net, sys, video::Caster, video::VideoRx, video::VideoTx};
+use labcore::{audio::Audio, auth, diag, logln, net, nettest, sys, video::Caster, video::VideoRx, video::VideoTx};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -68,6 +68,21 @@ fn home_dir(sub: &str) -> PathBuf {
         .join("LanLab")
 }
 
+/// `agent.log` in the user's config folder (one per dev profile).
+fn log_path() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(unix)]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    let name = match profile() {
+        0 => "agent.log".to_string(),
+        p => format!("agent-{p}.log"),
+    };
+    base.unwrap_or_else(std::env::temp_dir).join("LanLabStudent").join(name)
+}
+
 fn bytes(v: &Value) -> Vec<u8> {
     v.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|x| x as u8).collect()
 }
@@ -79,7 +94,7 @@ async fn ipc_loop(app: AppHandle) {
     loop {
         if let Ok(s) = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await {
             if let Err(e) = ipc(&app, s).await {
-                eprintln!("service connection: {e}");
+                logln!("service connection: {e}");
             }
         }
         on_state(&app, Value::Null);
@@ -233,6 +248,7 @@ fn handle(app: &AppHandle, f: net::Frame) {
                     sys::set_resolution(w as u32, h as u32)?;
                 }
             }
+            "nettest" => net_test(app, m),
             "cast" => {
                 let c = (m["on"] == true).then(|| {
                     Caster::start(st.vtx.clone(), m["group"].as_u64().unwrap_or(0) as u8, m["fps"].as_u64().unwrap_or(5) as u32, 1280, 60, 0)
@@ -244,6 +260,7 @@ fn handle(app: &AppHandle, f: net::Frame) {
         Ok(())
     })();
     if let Err(e) = r {
+        logln!("{t}: {e:#}");
         st.send(json!({"t": "err", "what": t, "error": e.to_string()}), vec![]).ok();
     }
     if !matches!(t.as_str(), "ping" | "file" | "input" | "thumbs") {
@@ -271,6 +288,41 @@ fn recv_file(app: &AppHandle, m: &Value, bin: &[u8]) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Count the teacher's network-test packets on both class groups, then report.
+fn net_test(app: &AppHandle, m: &Value) {
+    let st = app.state::<St>();
+    let Some(ch) = st.teacher.lock().unwrap()["ch"].as_u64().and_then(|c| u8::try_from(c).ok()) else { return };
+    let id: String = m["id"].as_str().unwrap_or("").chars().take(64).collect();
+    let count = m["count"].as_u64().unwrap_or(200).clamp(1, 10_000) as u32;
+    let ms = m["ms"].as_u64().unwrap_or(10).clamp(1, 1000);
+    // the teacher starts sending ~0.5 s after the message; count until 5 s after the last packet
+    let deadline = Instant::now() + Duration::from_millis(1000 + count as u64 * ms + 5000);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let r = match nettest::receive(ch, net::primary_ip(), &id, count, deadline) {
+            Ok((audio, video)) => json!({"t": "nettest_r", "id": id, "audio": audio, "video": video}),
+            Err(e) => {
+                logln!("network test: {e}");
+                json!({"t": "err", "what": "nettest", "error": e.to_string()})
+            }
+        };
+        app.state::<St>().send(r, vec![]).ok();
+    });
+}
+
+/// "Export diagnostics" (admin): service log + redacted service config from the service, and our log.
+#[tauri::command]
+async fn diag_export(app: AppHandle, admin: String, path: String) -> Res<()> {
+    let r = req(&app, json!({"t": "svc_diag", "admin": admin}), 15).await?;
+    ok(r.clone())?;
+    let files = [
+        ("studentd.log", r["log"].as_str().unwrap_or("").as_bytes().to_vec()),
+        ("agent.log", diag::log_tail(&log_path(), 2 << 20)),
+        ("config.json", serde_json::to_vec_pretty(&r["config"]).map_err(er)?),
+    ];
+    diag::write_zip(Path::new(&path), &files).map_err(er)
 }
 
 /// Periodic screenshots to the teacher (monitoring wall or remote control); `ms: 0` stops.
@@ -470,6 +522,8 @@ async fn quit(app: AppHandle, admin: String) -> Res<()> {
 }
 
 fn main() {
+    diag::init_log(&log_path(), 1 << 20);
+    logln!("LanLab Student agent {} starting", labcore::VERSION);
     // the real channel comes with the teacher (service state)
     let ch = 1;
     let ip = net::primary_ip();
@@ -535,11 +589,12 @@ fn main() {
                 ("classroom", "Change classroom..."),
                 ("settings", "Settings..."),
                 ("about", "About"),
+                ("diag", "Export diagnostics..."),
                 ("quit", "Exit..."),
             ];
             let menu = Menu::new(app)?;
             for (i, (id, label)) in items.iter().enumerate() {
-                if i == 4 || i == 7 {
+                if i == 4 || *id == "quit" {
                     menu.append(&PredefinedMenuItem::separator(app)?)?;
                 }
                 menu.append(&MenuItem::with_id(app, *id, *label, true, None::<&str>)?)?;
@@ -577,7 +632,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             svc_state, svc_rooms, svc_pair, svc_unpair, svc_cfg_set, check_admin, teacher, emit, upload, rec_start, rec_stop, rec_level, download, list_study,
-            clear_study, open_path, window_mode, quit
+            clear_study, open_path, window_mode, quit, diag_export
         ])
         .run(tauri::generate_context!())
         .expect("error while running LanLab Student");

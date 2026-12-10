@@ -5,7 +5,6 @@ use anyhow::{anyhow, bail, ensure, Result};
 use labcore::{auth, net, pair, secure, sys, CONTROL_PORT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,21 +18,13 @@ const IPC_BASE_PORT: u16 = 47830;
 
 // ---------------- logging ----------------
 
-static LOG: Mutex<Option<PathBuf>> = Mutex::new(None);
 const LOG_MAX: u64 = 1 << 20;
+/// Bytes of the log returned to the agent for a diagnostics export.
+const DIAG_LOG_BYTES: usize = 2 << 20;
 
-/// stderr + `studentd.log` in the config dir; the log is rotated to `studentd.log.1` at 1 MB.
+/// stderr + `studentd.log` in the config dir (rotated to `studentd.log.1` at 1 MB).
 pub fn log(line: &str) {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let line = format!("[{secs}] {line}");
-    eprintln!("{line}");
-    let Some(p) = LOG.lock().unwrap().clone() else { return };
-    if std::fs::metadata(&p).is_ok_and(|m| m.len() > LOG_MAX) {
-        std::fs::rename(&p, p.with_extension("log.1")).ok();
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-        writeln!(f, "{line}").ok();
-    }
+    labcore::diag::log(line)
 }
 macro_rules! logln { ($($a:tt)*) => { $crate::log(&format!($($a)*)) } }
 
@@ -422,6 +413,12 @@ async fn svc_request(svc: Arc<Svc>, m: Value, tx: mpsc::Sender<Out>) {
         "svc_unpair" => status(if svc.admin_ok(&s("admin")) { svc.unpair() } else { Err(anyhow!("wrong administrator password")) }),
         "svc_cfg_set" => status(cfg_set(&svc, &s("admin"), &m["patch"])),
         "svc_check_admin" => json!({"ok": svc.admin_ok(&s("password"))}),
+        "svc_diag" if svc.admin_ok(&s("admin")) => {
+            let log = labcore::diag::log_tail(&svc.cfg_path.with_file_name("studentd.log"), DIAG_LOG_BYTES);
+            let cfg = serde_json::to_value(&*svc.cfg.lock().unwrap()).unwrap_or_default();
+            json!({"ok": true, "log": String::from_utf8_lossy(&log), "config": labcore::diag::redact_config(&cfg)})
+        }
+        "svc_diag" => json!({"ok": false, "error": "wrong administrator password"}),
         _ => json!({"ok": false, "error": "unknown request"}),
     };
     reply["t"] = json!(format!("{t}_r"));
@@ -494,7 +491,7 @@ fn cfg_set(svc: &Svc, admin: &str, patch: &Value) -> Result<()> {
 pub fn serve(service: bool, stop: impl std::future::Future<Output = ()> + Send + 'static) -> Result<()> {
     let dir = config_dir();
     prepare_dir(&dir)?;
-    *LOG.lock().unwrap() = Some(dir.join("studentd.log"));
+    labcore::diag::init_log(&dir.join("studentd.log"), LOG_MAX);
     let cfg_path = dir.join("studentd.json");
     let cfg: Cfg = std::fs::read(&cfg_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let svc = Arc::new(Svc {

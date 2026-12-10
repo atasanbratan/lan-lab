@@ -188,6 +188,8 @@ export function parseText(text: string): Question[] {
   const flush = () => {
     if (!cur) return;
     cur.options = cur.options.filter((o) => o !== "");
+    const n = cur.options.length;
+    cur.answer = cur.answer.filter((i) => i < n); // a letter past the last option is ignored
     if (cur.options.length < 2) {
       cur.options = ["", "", "", ""];
       if (cur.blanks.some(Boolean)) cur.type = "fill";
