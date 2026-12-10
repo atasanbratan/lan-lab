@@ -40,3 +40,57 @@ Windows/Ubuntu goes to `docs/FEATURES.md` with status `auto-tested`, `manual`, o
   no uncaught page errors, every toolbar tool and right-panel function opens its UI, every dialog renders and closes,
   every student `view` message renders, toolbar labels don't overlap at 1280×800 and 1440×900. Runs in CI on both OSes
   (`npm run e2e`). Saves screenshots as CI artifacts.
+
+## 6. Pure, testable teacher logic (moved out of React/Tauri modules)
+Plain `.ts` files under `frontend/src/teacher/logic/`, importing only other `logic/` or `shared/exam.ts` files with
+explicit `.ts` extensions (loadable by `node --experimental-strip-types`). UI code imports from here.
+
+```ts
+// logic/routes.ts
+export const G = { CLASS: 0, TEACHER_ONLY: 1, PRIVATE: 2, FIRST_GROUP: 10 };
+export type Voice = /* same union as today in state.ts */;
+export type Route = { listen: number[]; talk: number[] };
+export function routesFor(v: Voice, ids: string[]): { teacher: Route; students: Record<string, Route> };
+```
+Rules: result has an entry for every id in `ids` and **only** those (a student named by the voice mode but not in
+`ids` gets no route). none → all empty. broadcast → teacher talks CLASS; students listen CLASS. demo → teacher listens
+CLASS; everyone listens CLASS; demo ids also talk CLASS. intercom → teacher + that student listen/talk PRIVATE; with
+listenIn the others listen PRIVATE. groups → group i members listen/talk FIRST_GROUP+i; `join` j → teacher
+listens/talks FIRST_GROUP+j; `listen` j → teacher listens FIRST_GROUP+j only. monitor → teacher listens PRIVATE,
+that student talks PRIVATE. interpret → teacher talks CLASS (if teacherSource) and listens TEACHER_ONLY; translator
+listens CLASS and talks TEACHER_ONLY; others listen TEACHER_ONLY. roleplay → actors talk and listen CLASS, others listen CLASS, teacher listens CLASS.
+
+```ts
+// logic/groups.ts
+export type How = "row" | "column" | "fixed" | "random";
+export function makeGroups(how: How, size: number, ids: string[],
+  layout: Record<string, { x: number; y: number }>, fixed: { members: string[] }[], rand?: () => number): string[][];
+```
+Rules: every id appears in exactly one group; no empty groups; ids not in `ids` never appear. row/column: ids whose
+`y` (row) / `x` (column) differ by < 60 px from the group's first member share a group, groups ordered by position;
+ids without a layout entry count as position 0. fixed: saved groups filtered to `ids`, then all remaining `ids` form one
+extra group at the end. random (size ≥ 2): groups of `size`, except a final group of 1 is merged into the previous one.
+
+```ts
+// logic/examStats.ts
+export type Sub = { slot: number; answers: Record<string, unknown>; graded: { score: number; max: number; per: Record<string, number | null> } };
+export function scoreBands(subs: Sub[]): { label: string; n: number }[];  // "< 60","60-69","70-79","80-89","90-100" by score/max %, max 0 → 0 %
+export function questionStats(exam: Exam, subs: Sub[]): { n: number; q: Question; options: number[]; right: number; total: number }[];
+```
+`options[k]` = number of subs whose answer to q contains option k; `right` = subs with full marks (q.score > 0);
+`total` = subs.length (callers pass only subs of the right slot).
+
+```ts
+// logic/nettest.ts
+export function verdict(received: number, sent: number): "ok" | "weak" | "fail"; // ≥98 % ok, ≥90 % weak, else fail; sent 0 → "fail"
+```
+
+## 7. Fixes carried over from stage 1 tests
+* Video receiver: a late fragment of an **older** frame id must not reset the frame being assembled (only newer ids do).
+  Reassembly becomes a pure public type `video::Assembler` with `push(&mut self, pkt: &[u8]) -> Option<Vec<u8>>`
+  (returns a complete JPEG frame) so it can be tested without sockets; packet format stays as today.
+* `parseText`: an answer letter beyond the last option is ignored (not stored).
+* `lanlab-studentd install` sets service recovery: restart after 5 s on failure (all failures).
+* Teacher context menu "Change student channel…" is removed (rooms are key-based).
+* Uninstalling one deb must not remove ufw rules still needed by the other package.
+* `ci.yml` runs on `pull_request` and on push to `main` only (no duplicate runs for PR branches).
