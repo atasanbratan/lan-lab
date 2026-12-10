@@ -6,3 +6,4 @@ frontend/dist
 # sidecar built by CI / the release steps in README (lanlab-studentd-<target-triple>[.exe])
 crates/student/binaries/*
 !crates/student/binaries/.gitkeep
+.claude/
