@@ -29,13 +29,22 @@ jobs:
           sudo apt-get install -y pkg-config patchelf libssl-dev libclang-dev \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
             libasound2-dev libxdo-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxrandr-dev \
-            libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev libwayland-dev
+            libdbus-1-dev libgbm-dev libegl-dev
       - name: Frontend
         working-directory: frontend
         run: |
           npm ci
           npm test
           npm run build
+      - name: UI smoke tests
+        working-directory: frontend
+        run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-screens-${{ runner.os }}
+          retention-days: 7
+          path: frontend/e2e/out
       - name: Rust tests
         env:
           RUST_BACKTRACE: 1

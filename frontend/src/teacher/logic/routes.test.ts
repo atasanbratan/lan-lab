@@ -87,9 +87,13 @@ test("monitor: student missing from ids gets no entry", () => {
 
 test("interpret with teacherSource", () => {
   const o = R([TEACHER_ONLY]);
-  for (const comment of [false, true])
-    check({ kind: "interpret", translator: "a", teacherSource: true, comment }, IDS, R([TEACHER_ONLY], [CLASS]),
-      { a: R([CLASS], [TEACHER_ONLY]), b: o, c: o, d: o });
+  check({ kind: "interpret", translator: "a", teacherSource: true, comment: false }, IDS, R([TEACHER_ONLY], [CLASS]),
+    { a: R([CLASS], [TEACHER_ONLY]), b: o, c: o, d: o });
+});
+
+test("interpret with comment: teacher talks CLASS, everyone listens CLASS", () => {
+  const c = R([CLASS]);
+  check({ kind: "interpret", translator: "a", teacherSource: true, comment: true }, IDS, R([], [CLASS]), { a: c, b: c, c, d: c });
 });
 
 test("interpret without teacherSource: teacher only listens TEACHER_ONLY", () => {

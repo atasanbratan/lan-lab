@@ -73,7 +73,7 @@ CLASS; everyone listens CLASS; demo ids also talk CLASS. intercom → teacher + 
 listenIn the others listen PRIVATE. groups → group i members listen/talk FIRST_GROUP+i; `join` j → teacher
 listens/talks FIRST_GROUP+j; `listen` j → teacher listens FIRST_GROUP+j only. monitor → teacher listens PRIVATE,
 that student talks PRIVATE. interpret → teacher talks CLASS (if teacherSource) and listens TEACHER_ONLY; translator
-listens CLASS and talks TEACHER_ONLY; others listen TEACHER_ONLY. roleplay → actors talk and listen CLASS, others listen CLASS, teacher listens CLASS.
+listens CLASS and talks TEACHER_ONLY; others listen TEACHER_ONLY. interpret with `comment` (teacher comments) → teacher talks CLASS, everyone listens CLASS. roleplay → actors talk and listen CLASS, others listen CLASS, teacher listens CLASS.
 
 ```ts
 // logic/groups.ts

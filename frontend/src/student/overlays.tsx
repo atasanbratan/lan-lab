@@ -43,7 +43,7 @@ function Chat() {
   const log = S.use((s) => s.chat);
   const [text, setText] = useState("");
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView(), [log, open]);
+  useEffect(() => { end.current?.scrollIntoView(); }, [log, open]);
   if (!open) return null;
   const go = () => {
     const t = text.trim();
