@@ -12,6 +12,7 @@
     accounts: [{ name: "admin", desc: "Administrator", perms: "*", disabled: false }],
     settings: {}, layout: {}, groups: [], commands: [{ name: "Notepad", path: "notepad.exe", args: "" }], urls: ["https://example.com"],
   };
+  Object.assign(cfg, E.cfg || {}); // scenario overrides (e.g. saved groups)
   const svcBase = { paired: true, room: "Lab 3", teacherName: "Ms. Carter", connected: true, teacher: null, name: "PC-01", host: "PC-01", allowCommands: true, version: "0.2.0" };
   const teacher = { name: "Ms. Carter", course: "English B1", ip: "127.0.0.1", http: 47813, ch: 7 };
 

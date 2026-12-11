@@ -189,6 +189,8 @@ impl Svc {
 
 async fn teacher_loop(svc: Arc<Svc>) {
     let mut kick = svc.kick.subscribe();
+    // anyone can repeat our teacher's kid in a beacon: try every match, the last good address first
+    let mut last_ip: Option<Ipv4Addr> = None;
     loop {
         let key = svc.cfg.lock().unwrap().key.clone();
         if key.is_empty() {
@@ -200,15 +202,25 @@ async fn teacher_loop(svc: Arc<Svc>) {
         }
         let kid = auth::key_id(&key);
         let seen = tokio::task::spawn_blocking(|| net::listen_beacons(Duration::from_secs(3))).await.unwrap_or_default();
-        if let Some((ip, b)) = seen.into_iter().find(|(_, b)| b.kid == kid) {
-            kick.borrow_and_update();
+        let mut cands: Vec<_> = seen.into_iter().filter(|(_, b)| b.kid == kid).collect();
+        cands.sort_by_key(|(ip, _)| Some(*ip) != last_ip);
+        kick.borrow_and_update();
+        for (ip, b) in cands {
             match session(&svc, ip, &b, &key, &mut kick).await {
                 Ok(()) => logln!("teacher session closed"),
-                Err(e) => logln!("teacher session: {e:#}"),
+                Err(e) => logln!("teacher session {ip}: {e:#}"),
             }
-            svc.to_teacher.lock().unwrap().take();
+            // set only once the teacher proved the classroom key
+            let authed = svc.to_teacher.lock().unwrap().take().is_some();
             *svc.teacher.lock().unwrap() = Value::Null;
             svc.push_state();
+            if authed {
+                last_ip = Some(ip);
+                break;
+            }
+            if kick.has_changed().unwrap_or(true) {
+                break;
+            }
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
@@ -305,12 +317,16 @@ async fn on_teacher(svc: &Arc<Svc>, f: net::Frame) {
             }
             "command" | "run" if !svc.cfg.lock().unwrap().allow_commands => bail!("disabled on this computer"),
             "set_admin" => {
-                {
+                // the teacher sends it on every join: only write the config when it changes
+                let changed = {
                     let mut c = svc.cfg.lock().unwrap();
-                    c.admin = auth::hash_password(&c.salt, &s("password"));
+                    let h = auth::hash_password(&c.salt, &s("password"));
+                    std::mem::replace(&mut c.admin, h) != c.admin
+                };
+                if changed {
+                    svc.save()?;
                 }
-                svc.save()?;
-                true
+                false // carries the password in clear: never hand it to the agent (runs as the student)
             }
             _ => true,
         })
@@ -474,7 +490,14 @@ async fn ipc_server(svc: Arc<Svc>, port: u16) -> Result<()> {
     logln!("IPC listening on 127.0.0.1:{port}");
     let gens = AtomicU64::new(1);
     loop {
-        let (s, _) = l.accept().await?;
+        let s = match l.accept().await {
+            Ok((s, _)) => s,
+            Err(e) => {
+                logln!("IPC accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         s.set_nodelay(true).ok();
         let gen = gens.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel::<Out>(256);

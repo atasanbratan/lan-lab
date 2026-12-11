@@ -5,7 +5,7 @@ import { Dialog, fmtBytes, RecordingPlayer, toast, toastErr } from "../../shared
 import { closeDialog, displayName, G, License, online, onlineIds, S, saveCfg, send, set, setVoice, st, targets, UNLIMITED } from "../state";
 import { newer } from "../logic/semver.ts";
 import { verdict } from "../logic/nettest.ts";
-import { chats, files, onStudentMsg, xfers } from "../hub";
+import { CHAT_MAX, chats, files, onStudentMsg, xfers } from "../hub";
 import { AnswerAnalysisDialog, ExamInfoDialog, QuestionAnalysisDialog, ScoreAnalysisDialog } from "../panels/Exam";
 import { CinemaDialog, OralExamDialog, OralTrainingDialog, StudyDialog } from "./media";
 import { DeviceDialog, GroupsDialog, InternetDialog, SettingsDialog, ToolbarDialog } from "./config";
@@ -51,7 +51,7 @@ function ChatDialog({ ids }: { ids?: string[] }) {
     if (!t) return;
     const to = peer === "many" ? ids! : [peer];
     send(to, { t: "chat", from: st().cfg!.teacher || "Teacher", text: t });
-    chats.set((c) => ({ log: { ...c.log, ...Object.fromEntries(to.map((id) => [id, [...(c.log[id] ?? []), { me: true, text: t, ts: Date.now() }]])) } }));
+    chats.set((c) => ({ log: { ...c.log, ...Object.fromEntries(to.map((id) => [id, [...(c.log[id] ?? []), { me: true, text: t, ts: Date.now() }].slice(-CHAT_MAX)])) } }));
     setText("");
   };
   return (
@@ -108,7 +108,7 @@ function SubmittedDialog() {
       {!list.length && <div className="muted">Nothing submitted yet. Students submit with the tray menu → Submit file.</div>}
       <table className="grid"><tbody>{list.map((f, i) => (
         <tr key={i}><td>{f.who}</td><td className="ellipsis" style={{ maxWidth: 300 }}>{baseName(f.path)}</td><td className="muted">{new Date(f.ts).toLocaleTimeString()}</td>
-          <td><button className="btn sm ghost" onClick={() => invoke("open_path", { path: f.path }).catch(toastErr)}>Open</button></td></tr>
+          <td><button className="btn sm ghost" onClick={() => invoke("reveal_path", { path: f.path }).catch(toastErr)}>Show in folder</button></td></tr>
       ))}</tbody></table>
     </Dialog>
   );

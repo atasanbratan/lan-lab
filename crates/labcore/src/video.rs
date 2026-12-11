@@ -14,6 +14,8 @@ use image::{codecs::jpeg::JpegEncoder, imageops, DynamicImage, RgbaImage};
 
 const HDR: usize = 12;
 const CHUNK: usize = 1200;
+/// Most packets one frame may have (~4.9 MB of JPEG); larger counts are refused on receive.
+const MAX_PARTS: usize = 4096;
 
 pub struct VideoTx {
     sock: UdpSocket,
@@ -34,7 +36,7 @@ impl VideoTx {
         let ch = self.channel.load(Ordering::Relaxed);
         let id = self.frame.fetch_add(1, Ordering::Relaxed);
         let chunks: Vec<&[u8]> = jpeg.chunks(CHUNK).collect();
-        if chunks.len() > u16::MAX as usize {
+        if chunks.len() > MAX_PARTS {
             return;
         }
         let addr = (crate::net::mcast_addr(78, ch, group), crate::VIDEO_PORT);
@@ -92,7 +94,7 @@ impl Assembler {
         let id = u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
         let idx = u16::from_le_bytes([pkt[8], pkt[9]]) as usize;
         let cnt = u16::from_le_bytes([pkt[10], pkt[11]]) as usize;
-        if idx >= cnt {
+        if cnt > MAX_PARTS || idx >= cnt {
             return None;
         }
         let p = self.groups.entry(pkt[3]).or_insert_with(|| Partial::new(id, cnt));

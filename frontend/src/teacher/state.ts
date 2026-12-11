@@ -49,6 +49,7 @@ export interface Cfg {
   urlFilter?: { mode: string; black: string[]; white: string[] };
   procFilter?: { mode: string; black: string[]; white: string[] };
   device?: { usb: string; noexec: boolean; cdrom: boolean };
+  studentAdmin?: string; // pushed to every student PC on join; unlocks settings there
 }
 
 export const S = createStore({

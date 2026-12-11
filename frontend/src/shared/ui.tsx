@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef, useState } from "react";
+import { Component, ReactNode, useEffect, useRef, useState } from "react";
 import { FastForward, Film, Pause, Play, Rewind, Square, Volume2, VolumeX, X } from "lucide-react";
 import { createStore } from "./store";
 
@@ -25,13 +25,36 @@ export function Dialog(p: { title: ReactNode; icon?: ReactNode; onClose: () => v
   );
 }
 
+// ---------- crash guard ----------
+
+/** Around an app root: a render error shows a reload panel instead of a blank window. */
+export class ErrorBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
+  state = { error: null as unknown };
+  static getDerivedStateFromError(error: unknown) {
+    return { error };
+  }
+  componentDidCatch(error: unknown) {
+    console.error(error);
+  }
+  render() {
+    if (this.state.error == null) return this.props.children;
+    return (
+      <div style={{ padding: 24, font: "14px system-ui" }} role="alert">
+        <p><b>Something went wrong.</b></p>
+        <p className="muted small">{String(this.state.error)}</p>
+        <button className="btn" onClick={() => window.location.reload()}>Reload</button>
+      </div>
+    );
+  }
+}
+
 // ---------- toasts ----------
 
 const toastStore = createStore<{ items: { id: number; text: string; err?: boolean }[] }>({ items: [] });
 let toastId = 0;
 export function toast(text: string, err = false) {
   const id = ++toastId;
-  toastStore.set((s) => ({ items: [...s.items, { id, text, err }] }));
+  toastStore.set((s) => ({ items: [...s.items, { id, text, err }].slice(-5) })); // only the newest few: a chatty student must not bury the screen
   setTimeout(() => toastStore.set((s) => ({ items: s.items.filter((t) => t.id !== id) })), err ? 6000 : 3500);
 }
 export const toastErr = (e: unknown) => toast(String(e), true);

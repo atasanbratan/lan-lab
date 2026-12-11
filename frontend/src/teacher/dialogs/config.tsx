@@ -216,6 +216,9 @@ export function SettingsDialog() {
           <label className="field">Teacher name<input className="input" value={cfg.teacher} onChange={(e) => saveCfg({ teacher: e.target.value })} /></label>
           <label className="field">Course<input className="input" value={cfg.course} onChange={(e) => saveCfg({ course: e.target.value })} /></label>
           <label className="field">Room name (students pick it when they join)<input className="input" value={cfg.room ?? ""} placeholder={st().session?.defaultRoom} onChange={(e) => saveCfg({ room: e.target.value })} /></label>
+          <label className="field">Student computer admin password (needed to change settings or leave the class on a student PC)
+            <input className="input" value={cfg.studentAdmin ?? ""} onChange={(e) => saveCfg({ studentAdmin: e.target.value })} /></label>
+          <div className="muted small">Sent to every student computer when it connects. Leave it empty to stop sending it.</div>
           <label className="field">Folder for submitted files
             <div className="row"><input className="input grow" value={s.submitDir ?? ""} placeholder="Documents\LanLab\Submitted" onChange={(e) => up("submitDir", e.target.value)} />
               <button className="btn ghost" onClick={() => invoke("set_upload_dir", { kind: "Submitted", dir: s.submitDir ?? "" }).then(() => toast("Saved"))}>Use</button></div></label>
