@@ -65,3 +65,19 @@ Round-trip sign/verify, tampered license/file rejected, wrong key rejected, enti
 boundary (day 29/30, expiry day inclusive, rollback by 1 vs 2 days), machine_code format/stability, encrypted vendor key
 file round-trip + wrong passphrase, e2e: studentd refuses an update with a bad signature and accepts a good one
 (with a dummy installer command overridable by env `LANLAB_UPDATE_DRYRUN=1`, which only verifies and reports).
+
+## 7. Additions (exact names for tests)
+```rust
+// labcore::license
+pub fn generate_keypair() -> (String, String);                       // (secret_key_hex, public_key_hex), 64 hex each
+pub fn public_key_of(secret_key_hex: &str) -> anyhow::Result<String>;
+pub fn encrypt_secret_key(secret_key_hex: &str, passphrase: &str) -> anyhow::Result<String>;  // vendor.key JSON text
+pub fn decrypt_secret_key(text: &str, passphrase: &str) -> anyhow::Result<String>;          // Err on wrong passphrase
+pub fn trial_mac(trial: &TrialState, machine: &str) -> String;       // hex HMAC the teacher stores beside the trial state
+```
+* `vendor_public_key()` returns env `LANLAB_VENDOR_PUB` **only in debug builds** (`cfg(debug_assertions)`), so tests can
+  sign with their own key; release builds always use `keys/vendor.pub`.
+* `keys/vendor.pub` in the repo starts as a **development key**; the vendor replaces it with the public key from the
+  License Manager before the first release (documented in `RELEASING.md`). The development secret key is not committed.
+* Teacher commands: `license_get` → `{mode, maxStudents, daysLeft, customer, expires, machine}`; `license_load {path}`.
+* Studentd with env `LANLAB_UPDATE_DRYRUN=1`: verifies and replies `update_r {ok:true, dryRun:true}` without installing.
