@@ -142,25 +142,6 @@ export function wireExam() {
 
 // ---------- analysis & reports ----------
 
-export function scoreBands(): { label: string; n: number }[] {
-  const bands = [["< 60", 0, 60], ["60-69", 60, 70], ["70-79", 70, 80], ["80-89", 80, 90], ["90-100", 90, 1e9]] as const;
-  const pct = Object.values(ER.get().subs).map((x) => (x.graded.max ? (x.graded.score / x.graded.max) * 100 : 0));
-  return bands.map(([label, lo, hi]) => ({ label, n: pct.filter((p) => p >= lo && p < hi).length }));
-}
-
-export function questionStats(slot: number) {
-  const s = ER.get();
-  const e = s.slots[slot]?.exam;
-  if (!e) return [];
-  const subs = Object.values(s.subs).filter((x) => x.slot === slot);
-  return e.questions.map((q, i) => {
-    const options = q.options.map((_, k) => subs.filter((x) => ((x.answers[q.id] as number[]) ?? []).includes(k)).length);
-    const right = subs.filter((x) => x.graded.per[q.id] != null && x.graded.per[q.id]! >= q.score && q.score > 0).length;
-    return { n: i + 1, q, options, right, total: subs.length };
-  });
-}
-
-
 function fmtAnswer(e: Exam, qid: string, a: unknown): string {
   const q = e.questions.find((x) => x.id === qid);
   if (!q || a == null) return "";

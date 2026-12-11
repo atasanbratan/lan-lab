@@ -151,8 +151,11 @@ pub fn set_volume(percent: u8) -> Result<()> {
         }
         Ok(())
     }
+    // pactl is missing on some PipeWire installs; amixer (alsa-utils) is always there
     #[cfg(unix)]
-    return run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &format!("{p}%")]);
+    return run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &format!("{p}%")])
+        .or_else(|_| run("amixer", &["-q", "-D", "pulse", "sset", "Master", &format!("{p}%"), "unmute"]))
+        .or_else(|_| run("amixer", &["-q", "sset", "Master", &format!("{p}%"), "unmute"]));
 }
 
 /// Minutes until monitor off / standby (0 = never).
@@ -167,10 +170,22 @@ pub fn set_power_timeouts(monitor_min: u32, standby_min: u32) -> Result<()> {
     }
     #[cfg(unix)]
     {
-        run("gsettings", &["set", "org.gnome.desktop.session", "idle-delay", &(monitor_min * 60).to_string()])?;
-        let t = if standby_min == 0 { "nothing" } else { "suspend" };
-        run("gsettings", &["set", "org.gnome.settings-daemon.plugins.power", "sleep-inactive-ac-type", t])
+        for (schema, key, val) in power_timeout_settings(monitor_min, standby_min) {
+            run("gsettings", &["set", schema, key, &val])?;
+        }
+        Ok(())
     }
+}
+
+/// GNOME (`gsettings set schema key value`) equivalents of monitor-off / standby minutes.
+pub fn power_timeout_settings(monitor_min: u32, standby_min: u32) -> Vec<(&'static str, &'static str, String)> {
+    let power = "org.gnome.settings-daemon.plugins.power";
+    let mut v = vec![("org.gnome.desktop.session", "idle-delay", monitor_min.saturating_mul(60).to_string())];
+    v.push((power, "sleep-inactive-ac-type", if standby_min == 0 { "nothing" } else { "suspend" }.to_string()));
+    if standby_min > 0 {
+        v.push((power, "sleep-inactive-ac-timeout", standby_min.saturating_mul(60).to_string()));
+    }
+    v
 }
 
 pub fn set_resolution(w: u32, h: u32) -> Result<()> {
@@ -213,7 +228,9 @@ pub fn device_policy(usb: &str, no_exec: bool, cdrom: bool) -> Result<()> {
     {
         let mut conf = String::new();
         if usb == "forbid" {
-            conf += "blacklist usb_storage\ninstall usb_storage /bin/false\n";
+            // uas (USB 3 disks) sits on top of usb_storage: unload it first
+            conf += "blacklist uas\ninstall uas /bin/false\nblacklist usb_storage\ninstall usb_storage /bin/false\n";
+            run("modprobe", &["-r", "uas"]).ok();
             run("modprobe", &["-r", "usb_storage"]).ok();
         }
         if !cdrom {
@@ -317,7 +334,7 @@ fn map_key(k: &str) -> Option<enigo::Key> {
 static LOCK_KB: AtomicBool = AtomicBool::new(false);
 static LOCK_MOUSE: AtomicBool = AtomicBool::new(false);
 
-/// Swallow local keyboard and/or mouse input (global hook).
+/// Swallow local keyboard and/or mouse input (Windows: global hook; Linux: X11 grabs held by a thread).
 pub fn lock_input(kb: bool, mouse: bool) -> Result<()> {
     LOCK_KB.store(kb, Ordering::Relaxed);
     LOCK_MOUSE.store(mouse, Ordering::Relaxed);
@@ -343,10 +360,62 @@ pub fn lock_input(kb: bool, mouse: bool) -> Result<()> {
     }
     #[cfg(unix)]
     {
-        if kb || mouse {
-            bail!("keyboard/mouse lock needs a full-screen lock on Linux");
+        static GRAB: OnceLock<Result<(), String>> = OnceLock::new();
+        if !(kb || mouse) && GRAB.get().is_none() {
+            return Ok(());
         }
-        Ok(())
+        let started = GRAB.get_or_init(|| {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || x11_grab_loop(tx));
+            rx.recv().unwrap_or_else(|_| Err("input lock thread failed".into()))
+        });
+        started.clone().map_err(|e| anyhow!(e))
+    }
+}
+
+/// Keeps keyboard/pointer grabs on the root window in line with LOCK_KB / LOCK_MOUSE.
+/// The X server drops the grabs by itself when the agent exits (its connection closes).
+#[cfg(unix)]
+fn x11_grab_loop(ready: mpsc::Sender<std::result::Result<(), String>>) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, EventMask, GrabMode, GrabStatus};
+    use x11rb::{CURRENT_TIME, NONE};
+    let (conn, screen) = match x11rb::connect(None) {
+        Ok(c) => c,
+        Err(e) => {
+            ready.send(Err(format!("keyboard/mouse lock needs an Xorg session: {e}"))).ok();
+            return;
+        }
+    };
+    ready.send(Ok(())).ok();
+    let root = conn.setup().roots[screen].root;
+    let (mut kb, mut mouse) = (false, false);
+    let r = (|| -> Result<()> {
+        loop {
+            let (want_kb, want_mouse) = (LOCK_KB.load(Ordering::Relaxed), LOCK_MOUSE.load(Ordering::Relaxed));
+            // a refused grab (another client holds one, e.g. an open menu) is retried on the next tick
+            if want_kb && !kb {
+                kb = conn.grab_keyboard(false, root, CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?.reply()?.status == GrabStatus::SUCCESS;
+            } else if !want_kb && kb {
+                conn.ungrab_keyboard(CURRENT_TIME)?;
+                kb = false;
+            }
+            if want_mouse && !mouse {
+                let mask = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
+                mouse = conn.grab_pointer(false, root, mask, GrabMode::ASYNC, GrabMode::ASYNC, NONE, NONE, CURRENT_TIME)?.reply()?.status
+                    == GrabStatus::SUCCESS;
+            } else if !want_mouse && mouse {
+                conn.ungrab_pointer(CURRENT_TIME)?;
+                mouse = false;
+            }
+            conn.flush()?;
+            // grabbed input arrives here as events: drop it
+            while conn.poll_for_event()?.is_some() {}
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    })();
+    if let Err(e) = r {
+        eprintln!("input lock: {e}");
     }
 }
 
@@ -402,7 +471,8 @@ impl Filter {
     }
 }
 
-const PROXY_PORT: u16 = 47830;
+/// Below the service IPC ports (47830 + profile).
+const PROXY_PORT: u16 = 47829;
 static URL_FILTER: OnceLock<Arc<Mutex<Filter>>> = OnceLock::new();
 
 /// Apply a web filter: starts a local filtering proxy and points the system proxy at it.
@@ -513,7 +583,12 @@ const KEEP: &[&str] = &[
     "lockapp", "systemsettings", "securityhealthsystray", "finder", "dock", "systemuiserver", "loginwindow",
     "windowserver", "controlcenter", "gnome-shell", "xorg", "xwayland", "systemd", "dbus-daemon", "pipewire",
     "wireplumber", "pulseaudio", "gnome-session-binary", "plasmashell", "kwin_x11", "kwin_wayland", "webkitwebprocess",
-    "webkitnetworkprocess",
+    "webkitnetworkprocess", "gdm-x-session", "(sd-pam)", "goa-daemon", "goa-identity-service",
+];
+/// Linux session services (GNOME daemons, portals, input method, audio, keyring).
+const KEEP_PREFIX: &[&str] = &[
+    "gsd-", "gnome-shell", "gnome-session", "gnome-keyring", "ibus", "xdg-", "gvfs", "at-spi", "dconf", "pipewire", "evolution-",
+    "tracker-", "gjs",
 ];
 
 /// Kill programs the filter forbids, checking every 2 s. Only touches this user's processes.
@@ -533,9 +608,20 @@ pub fn set_process_filter(f: Filter) {
                 sys.refresh_processes();
                 let my_uid = me.and_then(|p| sys.process(p)).and_then(|p| p.user_id().cloned());
                 for (pid, p) in sys.processes() {
-                    let name = p.name().to_lowercase();
+                    let mut name = p.name().to_lowercase();
+                    // Linux cuts process names at 15 chars; the executable has the full one
+                    if name.len() == 15 {
+                        if let Some(f) = p.exe().and_then(|e| e.file_name()) {
+                            name = f.to_string_lossy().to_lowercase();
+                        }
+                    }
                     let base = name.trim_end_matches(".exe");
-                    if Some(*pid) == me || p.parent() == me || KEEP.contains(&base) || base.starts_with("lanlab") {
+                    if Some(*pid) == me
+                        || p.parent() == me
+                        || KEEP.contains(&base)
+                        || KEEP_PREFIX.iter().any(|k| base.starts_with(k))
+                        || base.starts_with("lanlab")
+                    {
                         continue;
                     }
                     if my_uid.is_some() && p.user_id() != my_uid.as_ref() {

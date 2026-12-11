@@ -4,7 +4,7 @@
 //! A lost fragment drops that frame; the next full frame repairs the picture.
 // shortcut: full JPEG frames (no inter-frame deltas); ~3-6 Mbit/s at 5 fps 1280px. Upgrade to a real codec if bandwidth matters.
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::collections::{BTreeSet, HashMap};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -59,6 +59,68 @@ struct Partial {
     id: u32,
     parts: Vec<Option<Vec<u8>>>,
     got: usize,
+    /// Consecutive packets of older frames seen since the last accepted one.
+    stale: u32,
+}
+
+impl Partial {
+    fn new(id: u32, cnt: usize) -> Self {
+        Partial { id, parts: vec![None; cnt], got: 0, stale: 0 }
+    }
+}
+
+/// A sender whose frame ids went back (it restarted) takes over after this many older packets in a row.
+const RESTART_AFTER: u32 = 64;
+
+/// Reassembles broadcast frames from packets, one frame in progress per group (packet byte 3).
+/// A newer frame id drops the incomplete frame; fragments of older frames (late or duplicate) are ignored.
+#[derive(Default)]
+pub struct Assembler {
+    groups: HashMap<u8, Partial>,
+}
+
+impl Assembler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed one packet; returns the complete JPEG when this packet finishes its frame.
+    pub fn push(&mut self, pkt: &[u8]) -> Option<Vec<u8>> {
+        if pkt.len() < HDR || pkt[0] != b'L' || pkt[1] != b'V' {
+            return None;
+        }
+        let id = u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+        let idx = u16::from_le_bytes([pkt[8], pkt[9]]) as usize;
+        let cnt = u16::from_le_bytes([pkt[10], pkt[11]]) as usize;
+        if idx >= cnt {
+            return None;
+        }
+        let p = self.groups.entry(pkt[3]).or_insert_with(|| Partial::new(id, cnt));
+        if id != p.id {
+            // ids wrap around: newer = ahead by less than half the range
+            let newer = id.wrapping_sub(p.id) < 1 << 31;
+            if !newer {
+                p.stale += 1;
+                if p.stale <= RESTART_AFTER {
+                    return None;
+                }
+            }
+            *p = Partial::new(id, cnt);
+        }
+        p.stale = 0;
+        // a finished frame has no parts left, so its late duplicates stop here too
+        if p.parts.len() != cnt {
+            return None;
+        }
+        if p.parts[idx].is_none() {
+            p.parts[idx] = Some(pkt[HDR..].to_vec());
+            p.got += 1;
+        }
+        if p.got < cnt {
+            return None;
+        }
+        Some(p.parts.drain(..).flatten().flatten().collect())
+    }
 }
 
 pub struct VideoRx {
@@ -75,34 +137,17 @@ impl VideoRx {
         let (s, c, g) = (sock.clone(), channel.clone(), groups.clone());
         std::thread::spawn(move || {
             let mut buf = vec![0u8; 4096];
-            let mut parts: HashMap<u8, Partial> = HashMap::new();
+            let mut asm = Assembler::new();
             loop {
                 let Ok(n) = s.recv(&mut buf) else { continue };
-                if n < HDR || buf[0] != b'L' || buf[1] != b'V' || buf[2] != c.load(Ordering::Relaxed) {
+                if n < HDR || buf[2] != c.load(Ordering::Relaxed) {
                     continue;
                 }
                 let group = buf[3];
                 if !g.lock().unwrap().contains(&group) {
                     continue;
                 }
-                let id = u32::from_le_bytes(buf[4..8].try_into().unwrap());
-                let idx = u16::from_le_bytes([buf[8], buf[9]]) as usize;
-                let cnt = u16::from_le_bytes([buf[10], buf[11]]) as usize;
-                if idx >= cnt {
-                    continue;
-                }
-                let p = parts.entry(group).or_insert(Partial { id, parts: vec![], got: 0 });
-                if p.id != id || p.parts.len() != cnt {
-                    // newer frame (or wrap-around): drop the incomplete one
-                    *p = Partial { id, parts: vec![None; cnt], got: 0 };
-                }
-                if p.parts[idx].is_none() {
-                    p.parts[idx] = Some(buf[HDR..n].to_vec());
-                    p.got += 1;
-                }
-                if p.got == cnt {
-                    let jpeg: Vec<u8> = p.parts.drain(..).flatten().flatten().collect();
-                    p.got = 0;
+                if let Some(jpeg) = asm.push(&buf[..n]) {
                     on_frame(group, jpeg);
                 }
             }
@@ -131,11 +176,18 @@ impl VideoRx {
     }
 }
 
+#[cfg(unix)]
+mod x11cap;
+#[cfg(unix)]
+pub use x11cap::{capture, monitor_count};
+
+#[cfg(windows)]
 pub fn monitor_count() -> usize {
     xcap::Monitor::all().map(|m| m.len()).unwrap_or(0)
 }
 
 /// Grab `monitor` (0 = primary) as RGBA.
+#[cfg(windows)]
 pub fn capture(monitor: usize) -> Result<RgbaImage> {
     let mons = xcap::Monitor::all()?;
     let m = if monitor == 0 {
@@ -143,7 +195,7 @@ pub fn capture(monitor: usize) -> Result<RgbaImage> {
     } else {
         mons.get(monitor).or(mons.first())
     }
-    .ok_or_else(|| anyhow!("no monitor"))?;
+    .ok_or_else(|| anyhow::anyhow!("no monitor"))?;
     Ok(m.capture_image()?)
 }
 
@@ -200,5 +252,41 @@ impl Caster {
 impl Drop for Caster {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pkt(id: u32, idx: u16, cnt: u16, data: &[u8]) -> Vec<u8> {
+        let mut p = vec![b'L', b'V', 1, 0];
+        p.extend(id.to_le_bytes());
+        p.extend(idx.to_le_bytes());
+        p.extend(cnt.to_le_bytes());
+        p.extend(data);
+        p
+    }
+
+    #[test]
+    fn late_older_fragment_keeps_current_frame() {
+        let mut a = Assembler::new();
+        assert_eq!(a.push(&pkt(1, 0, 2, b"a")), None);
+        assert_eq!(a.push(&pkt(2, 0, 2, b"x")), None);
+        assert_eq!(a.push(&pkt(1, 1, 2, b"b")), None, "frame 1 was superseded");
+        assert_eq!(a.push(&pkt(2, 1, 2, b"y")), Some(b"xy".to_vec()));
+        assert_eq!(a.push(&pkt(2, 1, 2, b"y")), None, "duplicate of a finished frame");
+    }
+
+    #[test]
+    fn restarted_sender_takes_over() {
+        let mut a = Assembler::new();
+        assert_eq!(a.push(&pkt(1000, 0, 1, b"z")), Some(b"z".to_vec()));
+        for _ in 0..RESTART_AFTER {
+            assert_eq!(a.push(&pkt(0, 0, 1, b"o")), None);
+        }
+        assert_eq!(a.push(&pkt(0, 0, 1, b"o")), Some(b"o".to_vec()));
+        assert_eq!(a.push(&pkt(0, 0, 1, b"o")), None);
+        assert_eq!(a.push(&pkt(u32::MAX, 0, 1, b"w")), None, "u32::MAX is older than 0 (wrap-around)");
     }
 }

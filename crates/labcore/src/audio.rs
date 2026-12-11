@@ -211,7 +211,7 @@ where
                 inner.mic_frame(&frame);
             }
         },
-        |e| eprintln!("audio input: {e}"),
+        |e| crate::logln!("audio input: {e}"),
         None,
     )?;
     s.play()?;
@@ -238,7 +238,7 @@ where
                 fr.fill(T::from_sample_(v));
             }
         },
-        |e| eprintln!("audio output: {e}"),
+        |e| crate::logln!("audio output: {e}"),
         None,
     )?;
     s.play()?;
@@ -291,8 +291,8 @@ impl Audio {
             move || {
                 let (mut i_name, mut o_name) = (None::<String>, None::<String>);
                 loop {
-                    let _i = open(&inner, true, i_name.as_deref()).map_err(|e| eprintln!("mic: {e}")).ok();
-                    let _o = open(&inner, false, o_name.as_deref()).map_err(|e| eprintln!("speaker: {e}")).ok();
+                    let _i = open(&inner, true, i_name.as_deref()).map_err(|e| crate::logln!("mic: {e}")).ok();
+                    let _o = open(&inner, false, o_name.as_deref()).map_err(|e| crate::logln!("speaker: {e}")).ok();
                     match crx.recv() {
                         Ok(Ctl::Input(n)) => i_name = n,
                         Ok(Ctl::Output(n)) => o_name = n,

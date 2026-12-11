@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, FolderOpen, Moon, Play, Power, RotateCcw, Send, Trash, UserCheck, Zap } from "lucide-react";
 import { baseName, convertFileSrc, invoke, pickDir, pickFiles, pickSave } from "../../shared/tauri";
 import { Dialog, fmtBytes, RecordingPlayer, toast, toastErr } from "../../shared/ui";
-import { closeDialog, displayName, G, onlineIds, S, saveCfg, send, set, setVoice, st, targets } from "../state";
+import { closeDialog, displayName, G, online, onlineIds, S, saveCfg, send, set, setVoice, st, targets } from "../state";
+import { verdict } from "../logic/nettest.ts";
 import { chats, files, onStudentMsg, xfers } from "../hub";
 import { AnswerAnalysisDialog, ExamInfoDialog, QuestionAnalysisDialog, ScoreAnalysisDialog } from "../panels/Exam";
 import { CinemaDialog, OralExamDialog, OralTrainingDialog, StudyDialog } from "./media";
@@ -20,6 +21,7 @@ const DIALOGS: Record<string, (p: any) => React.ReactNode> = {
   chat: ChatDialog, notice: NoticeDialog, submitted: SubmittedDialog, web: WebDialog, remoteSettings: RemoteSettingsDialog,
   about: AboutDialog, studentDemo: StudentDemoDialog, studentInfo: StudentInfoDialog, transfer: TransferDialog,
   command: CommandDialog, rollcall: RollCallDialog, power: PowerDialog, player: PlayerDialog, pairing: PairingDialog,
+  nettest: NetTestDialog,
 };
 
 export function Dialogs() {
@@ -198,6 +200,64 @@ function AboutDialog() {
       <b>LanLab Teacher</b>
       <div className="muted">Cross-platform digital language lab — classroom audio, screen and media broadcasting, exams and student management over the local network.</div>
       <div className="small">Your address: {st().session?.ip} · channel {st().cfg!.channel}</div>
+      <div className="row"><button className="btn ghost" onClick={exportDiagnostics}><Download size={14} />Export diagnostics…</button></div>
+      <div className="muted small">A zip for support: log, settings without passwords or keys, versions, network, and the number and OS of online students (no names).</div>
+    </Dialog>
+  );
+}
+
+async function exportDiagnostics() {
+  const p = await pickSave(`lanlab-teacher-diagnostics-${new Date().toISOString().slice(0, 10)}.zip`, [{ name: "Zip archive", extensions: ["zip"] }]);
+  if (!p) return;
+  toast("Collecting diagnostics…");
+  await invoke("diag_export", { path: p, os: online().map((s) => s.info.os || "unknown") }).then(() => toast("Saved " + p)).catch(toastErr);
+}
+
+// ---------- network test ----------
+
+const NT_COUNT = 200, NT_MS = 10;
+const NT_LABEL = { ok: "OK", weak: "weak", fail: "fails — check IGMP / cable" };
+const NT_RANK = { ok: 0, weak: 1, fail: 2 };
+
+function NetTestDialog() {
+  const [res, setRes] = useState<Record<string, { audio: number; video: number } | null>>({});
+  const [busy, setBusy] = useState(false);
+  const run = useRef("");
+  useEffect(() => onStudentMsg("nettest_r", (id, m) => {
+    if (m.id === run.current) setRes((r) => ({ ...r, [id]: { audio: +m.audio || 0, video: +m.video || 0 } }));
+  }), []);
+  useEffect(() => () => { run.current = ""; }, []);
+  const start = async () => {
+    const ids = targets();
+    if (!ids.length) return toast("No online students", true);
+    try {
+      const id = await invoke<string>("nettest", { ids, count: NT_COUNT, ms: NT_MS });
+      run.current = id;
+      setRes(Object.fromEntries(ids.map((x) => [x, null])));
+      setBusy(true);
+      // students answer 5 s after the last packet
+      setTimeout(() => run.current === id && setBusy(false), 500 + NT_COUNT * NT_MS + 7000);
+    } catch (e) {
+      toastErr(e);
+    }
+  };
+  const pct = (n: number) => `${Math.round((n / NT_COUNT) * 100)} %`;
+  return (
+    <Dialog title="Network test" onClose={closeDialog} width={620}>
+      <div className="muted small">Sends {NT_COUNT} test packets to the class audio and video channels and checks that every selected student (or all) receives them.</div>
+      <div className="row"><button className="btn" disabled={busy} onClick={start}><Zap size={14} />{busy ? "Testing…" : "Start test"}</button></div>
+      {Object.keys(res).length > 0 && (
+        <table className="grid">
+          <thead><tr><th>Student</th><th>Audio</th><th>Video</th><th>Result</th></tr></thead>
+          <tbody>{Object.entries(res).map(([id, r]) => {
+            const v = r && [verdict(r.audio, NT_COUNT), verdict(r.video, NT_COUNT)].sort((a, b) => NT_RANK[b] - NT_RANK[a])[0];
+            return (
+              <tr key={id}><td>{who(id)}</td><td>{r ? pct(r.audio) : "—"}</td><td>{r ? pct(r.video) : "—"}</td>
+                <td style={{ color: v === "ok" ? "#15803d" : v === "weak" ? "#ca8a04" : v ? "#b91c1c" : undefined }}>{v ? NT_LABEL[v] : busy ? "waiting…" : "no answer"}</td></tr>
+            );
+          })}</tbody>
+        </table>
+      )}
     </Dialog>
   );
 }
