@@ -1,6 +1,6 @@
 # LanLab — digital language lab
 
-A cross-platform (Windows, macOS, Linux) rewrite of a classroom language-lab system in Rust + Tauri, laid out like ArtCraft: a Cargo workspace in `crates/`, one React frontend in `frontend/`, dev launchers in `script/`, and release builds in `.github/workflows/`.
+A Windows 10/11 and Ubuntu 22.04/24.04 (Xorg) rewrite of a classroom language-lab system in Rust + Tauri, laid out like ArtCraft: a Cargo workspace in `crates/`, one React frontend in `frontend/`, dev launchers in `script/`, and release builds in `.github/workflows/`.
 
 | Part | What it is |
 |---|---|
@@ -79,8 +79,8 @@ The installers open these ports (Windows Firewall program rules, ufw on Ubuntu).
 
 ## Known limits
 
-- Device control (USB/CD-ROM), setting the clock and power settings need the student to run as **administrator/root**. Device control is not available on macOS.
-- Locking keyboard and mouse is Windows/macOS only; on Linux the screen lock still covers the screen. Ctrl+Alt+Del cannot be blocked.
+- Device control (USB/CD-ROM), setting the clock and power settings are done by the student service (`lanlab-studentd`, administrator/root). On Ubuntu, read-only and no-exec USB modes are not supported (only allow/forbid).
+- Ctrl+Alt+Del cannot be blocked. On Ubuntu, screen features and keyboard/mouse locking need the Xorg session (the student package turns Wayland off in GDM).
 - Audio is raw 16 kHz PCM, about 256 kbit/s per speaker. That is fine on a wired LAN, but large classes on Wi-Fi would want Opus.
 - Media plays in the system webview, so the formats are what the webview supports: MP4/H.264, WebM, MP3, WAV, OGG. On Linux, WebKitGTK needs the GStreamer plugins.
 - "Remote logon" shows a sign-in prompt in LanLab; it does not log into the operating system.

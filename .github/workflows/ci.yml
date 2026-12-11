@@ -1,8 +1,8 @@
-# Tests and installers (Windows NSIS, Ubuntu deb) for every push and PR; release.yml reuses this workflow.
+# Tests and installers (Windows NSIS, Ubuntu deb) for PRs and pushes to main; release.yml reuses this workflow.
 name: ci
 on:
   push:
-    branches: ["**"] # tags are built by release.yml
+    branches: [main] # PR branches are built by pull_request; tags by release.yml
   pull_request:
   workflow_call:
 
@@ -37,6 +37,8 @@ jobs:
           npm test
           npm run build
       - name: Rust tests
+        env:
+          RUST_BACKTRACE: 1
         run: cargo test --workspace
       - name: Student service sidecar
         run: |

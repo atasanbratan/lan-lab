@@ -20,6 +20,7 @@ export interface Student {
   login?: string; // name the student typed at roll call / remote logon
   sid?: string; // student / exam number
   thumbAt?: number;
+  wayland?: boolean; // student reported a Wayland session (screen features need Xorg)
 }
 
 export type Panel =

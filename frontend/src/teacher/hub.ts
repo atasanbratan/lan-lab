@@ -42,7 +42,7 @@ export function startHub() {
     if (p.ev === "join") {
       place(p.id);
       S.set((s) => ({
-        students: { ...s.students, [p.id]: { ...(s.students[p.id] ?? {}), id: p.id, info: p.info, online: true, hand: false } },
+        students: { ...s.students, [p.id]: { ...(s.students[p.id] ?? {}), id: p.id, info: p.info, online: true, hand: false, wayland: false } },
         order: s.order.includes(p.id) ? s.order : [...s.order, p.id],
       }));
       // bring a late joiner into whatever is running
@@ -90,6 +90,9 @@ export function startHub() {
           files.set((f) => ({ list: [{ id, who, path: msg.path, kind: msg.kind, ts: Date.now() }, ...f.list] }));
           if (st().cfg!.settings.notifySubmit !== false) toast(`📄 ${who} submitted ${String(msg.path).split(/[\\/]/).pop()}`);
         }
+        break;
+      case "warn":
+        if (msg.what === "wayland") patchStudent(id, { wayland: true });
         break;
       case "login":
         patchStudent(id, { login: msg.name, sid: msg.sid });

@@ -181,7 +181,12 @@ function App() {
   const view = S.use((s) => s.view);
   useEffect(() => {
     startStudent();
-    const un = listen<string>("tray", ({ payload: id }) => tray(id));
+    invoke<boolean>("is_wayland").then((w) => {
+      if (!w) return;
+      showPanel();
+      confirm("Xorg session needed", "Screen features need the Xorg session — log out and pick 'Ubuntu on Xorg'");
+    }, () => {});
+    const un =listen<string>("tray", ({ payload: id }) => tray(id));
     return () => void un.then((f) => f());
   }, []);
   if (!svc && !down) return null;
