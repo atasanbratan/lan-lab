@@ -28,6 +28,7 @@
     share: ({ path }) => `/f/tok123/${String(path).split(/[\\/]/).pop()}`,
     send_files: () => "tid1",
     read_text: ({ path }) => Promise.reject(`file not found: ${path}`),
+    license_get: () => ({ mode: "Trial", maxStudents: 4294967295, daysLeft: 21, customer: null, expires: null, machine: "1A2B-3C4D-5E6F-7A8B" }),
     // student
     svc_state: () => (E.svc === "down" ? Promise.reject("LanLab service is not running") : { ...svcBase, paired: E.svc !== "unpaired", connected: E.svc === "paired" }),
     svc_rooms: () => [

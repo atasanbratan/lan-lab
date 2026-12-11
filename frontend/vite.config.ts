@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// One page per Tauri window: teacher main, student, exam editor, whiteboard.
+// One page per Tauri window: teacher main, student, exam editor, whiteboard, vendor license manager.
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
@@ -10,7 +10,7 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: {
       input: Object.fromEntries(
-        ["teacher", "student", "editor", "whiteboard"].map((n) => [n, new URL(`${n}.html`, import.meta.url).pathname.replace(/^\/(\w:)/, "$1")]),
+        ["teacher", "student", "editor", "whiteboard", "licensegen"].map((n) => [n, new URL(`${n}.html`, import.meta.url).pathname.replace(/^\/(\w:)/, "$1")]),
       ),
     },
   },

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, FolderOpen, Moon, Play, Power, RotateCcw, Send, Trash, UserCheck, Zap } from "lucide-react";
+import { Copy, Download, FileKey, FolderOpen, Moon, Play, Power, RotateCcw, Send, Trash, UserCheck, Zap } from "lucide-react";
 import { baseName, convertFileSrc, invoke, pickDir, pickFiles, pickSave } from "../../shared/tauri";
 import { Dialog, fmtBytes, RecordingPlayer, toast, toastErr } from "../../shared/ui";
-import { closeDialog, displayName, G, online, onlineIds, S, saveCfg, send, set, setVoice, st, targets } from "../state";
+import { closeDialog, displayName, G, License, online, onlineIds, S, saveCfg, send, set, setVoice, st, targets, UNLIMITED } from "../state";
+import { newer } from "../logic/semver.ts";
 import { verdict } from "../logic/nettest.ts";
 import { chats, files, onStudentMsg, xfers } from "../hub";
 import { AnswerAnalysisDialog, ExamInfoDialog, QuestionAnalysisDialog, ScoreAnalysisDialog } from "../panels/Exam";
@@ -21,7 +22,7 @@ const DIALOGS: Record<string, (p: any) => React.ReactNode> = {
   chat: ChatDialog, notice: NoticeDialog, submitted: SubmittedDialog, web: WebDialog, remoteSettings: RemoteSettingsDialog,
   about: AboutDialog, studentDemo: StudentDemoDialog, studentInfo: StudentInfoDialog, transfer: TransferDialog,
   command: CommandDialog, rollcall: RollCallDialog, power: PowerDialog, player: PlayerDialog, pairing: PairingDialog,
-  nettest: NetTestDialog,
+  nettest: NetTestDialog, updateStudents: UpdateStudentsDialog,
 };
 
 export function Dialogs() {
@@ -196,13 +197,54 @@ function PairingDialog() {
 
 function AboutDialog() {
   return (
-    <Dialog title="About LanLab" onClose={closeDialog} width={420}>
+    <Dialog title="About LanLab" onClose={closeDialog} width={480}>
       <b>LanLab Teacher</b>
       <div className="muted">Cross-platform digital language lab — classroom audio, screen and media broadcasting, exams and student management over the local network.</div>
       <div className="small">Your address: {st().session?.ip} · channel {st().cfg!.channel}</div>
+      <LicenseSection />
       <div className="row"><button className="btn ghost" onClick={exportDiagnostics}><Download size={14} />Export diagnostics…</button></div>
       <div className="muted small">A zip for support: log, settings without passwords or keys, versions, network, and the number and OS of online students (no names).</div>
     </Dialog>
+  );
+}
+
+const LIC_MODE: Record<License["mode"], string> = {
+  Licensed: "Licensed", Trial: "Trial", TrialEnded: "Trial ended", Expired: "License expired",
+  WrongMachine: "License is for another computer", ClockRollback: "System clock was set back",
+};
+
+function LicenseSection() {
+  const lic = S.use((s) => s.license);
+  useEffect(() => {
+    invoke<License>("license_get").then((license) => set({ license }), toastErr);
+  }, []);
+  const load = async () => {
+    const p = await pickFiles({ filters: [{ name: "LanLab license", extensions: ["lic"] }], title: "Load license file" });
+    if (!p[0]) return;
+    try {
+      set({ license: await invoke<License>("license_load", { path: p[0] }), limitHit: 0 });
+      toast("License loaded");
+    } catch (e) {
+      toastErr(e);
+    }
+  };
+  if (!lic) return null;
+  const rows: [string, string][] = [
+    ["Mode", LIC_MODE[lic.mode] ?? lic.mode],
+    ["Customer", lic.customer ?? "—"],
+    ["Student limit", lic.maxStudents === UNLIMITED ? "unlimited" : String(lic.maxStudents)],
+    ["Expires", lic.mode === "Trial" ? `trial, ${lic.daysLeft ?? 0} days left` : lic.expires ? `${lic.expires}${lic.daysLeft != null ? ` (${lic.daysLeft} days left)` : ""}` : lic.mode === "Licensed" ? "never" : "—"],
+  ];
+  return (
+    <fieldset><legend>License</legend>
+      <table className="grid"><tbody>
+        {rows.map(([k, v]) => <tr key={k}><th style={{ width: 120 }}>{k}</th><td>{v}</td></tr>)}
+        <tr><th>Machine code</th><td className="row"><span className="kbd">{lic.machine}</span>
+          <button className="btn sm ghost" title="Copy machine code" onClick={() => navigator.clipboard.writeText(lic.machine).then(() => toast("Machine code copied"), toastErr)}><Copy size={12} />Copy</button></td></tr>
+      </tbody></table>
+      <div className="row"><button className="btn" onClick={load}><FileKey size={14} />Load license file…</button>
+        <span className="muted small grow">Send the machine code to your vendor to get a license file for this computer.</span></div>
+    </fieldset>
   );
 }
 
@@ -258,6 +300,52 @@ function NetTestDialog() {
           })}</tbody>
         </table>
       )}
+    </Dialog>
+  );
+}
+
+// ---------- update students ----------
+
+type Pkg = { path: string; name: string; sig: string };
+export type LocalUpdates = { version: string; windows?: Pkg; linux?: Pkg } | null;
+const osOf = (os: string) => (/windows/i.test(os) ? "windows" : "linux");
+
+function UpdateStudentsDialog() {
+  S.use((s) => s.students);
+  const [pk, setPk] = useState<LocalUpdates | undefined>(undefined);
+  const [res, setRes] = useState<Record<string, string>>({});
+  useEffect(() => {
+    invoke<LocalUpdates>("update_local").then(setPk, (e) => (setPk(null), toastErr(e)));
+  }, []);
+  useEffect(() => onStudentMsg("update_r", (id, m) => setRes((r) => ({ ...r, [id]: m.ok ? (m.dryRun ? "verified (dry run)" : "installing…") : `failed: ${m.error ?? "unknown error"}` }))), []);
+  const list = online();
+  const pkgFor = (os: string) => pk?.[osOf(os)];
+  const due = list.filter((s) => pk && pkgFor(s.info.os) && newer(pk.version, s.info.ver));
+  const go = async () => {
+    for (const s of due) {
+      const p = pkgFor(s.info.os)!;
+      try {
+        const url = await invoke<string>("share", { path: p.path });
+        await send([s.id], { t: "update", version: pk!.version, url, sig: p.sig, name: p.name });
+        setRes((r) => ({ ...r, [s.id]: "sent, waiting…" }));
+      } catch (e) {
+        setRes((r) => ({ ...r, [s.id]: `failed: ${e}` }));
+      }
+    }
+  };
+  return (
+    <Dialog title="Update students" onClose={closeDialog} width={640}
+      footer={<><span className="muted small grow">{pk ? `Package version ${pk.version}` : pk === null ? "No downloaded student updates — Settings → Updates → Download student updates." : "Looking for packages…"}</span>
+        <button className="btn ghost" onClick={closeDialog}>Close</button><button className="btn" disabled={!due.length} onClick={go}>Update {due.length} students</button></>}>
+      <div className="muted small">Online students with an older version get the signed package for their system; they check the vendor signature, install it silently and restart.</div>
+      <table className="grid">
+        <thead><tr><th>Student</th><th>System</th><th>Version</th><th>Result</th></tr></thead>
+        <tbody>{list.map((s) => (
+          <tr key={s.id}><td>{who(s.id)}</td><td>{s.info.os}</td><td>{s.info.ver}</td>
+            <td>{res[s.id] ?? (!pk ? "—" : !pkgFor(s.info.os) ? `no ${osOf(s.info.os)} package` : due.includes(s) ? "will update" : "up to date")}</td></tr>
+        ))}</tbody>
+      </table>
+      {!list.length && <div className="muted">No online students.</div>}
     </Dialog>
   );
 }

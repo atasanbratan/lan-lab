@@ -1,0 +1,14 @@
+.lg { display: flex; flex-direction: column; height: 100%; }
+.lg-bar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: linear-gradient(180deg, var(--blue-600), var(--blue-700)); color: #fff; }
+.lg-bar b { font-size: 15px; }
+.lg-bar .btn.ghost { background: rgba(255, 255, 255, .12); color: #fff; border-color: rgba(255, 255, 255, .3); }
+.lg-key { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: #fff; border-bottom: 1px solid var(--line); }
+.lg-key .kbd { user-select: text; -webkit-user-select: text; }
+.lg-main { flex: 1; display: flex; min-height: 0; }
+.lg-form { width: 320px; padding: 16px; border-right: 1px solid var(--line); background: #fff; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.lg-list { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 16px; min-width: 0; }
+.lg-list .list table { width: 100%; border-collapse: collapse; }
+.lg-list td { user-select: text; -webkit-user-select: text; }
+.lg-err { color: var(--bad); font-size: 12px; }
+.lg-start { flex: 1; display: grid; place-items: center; }
+.lg-start .card { background: #fff; border-radius: 14px; box-shadow: var(--shadow); padding: 24px 28px; width: 440px; display: flex; flex-direction: column; gap: 12px; }

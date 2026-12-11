@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Headphones, LogIn, MonitorSmartphone } from "lucide-react";
 import { invoke } from "../shared/tauri";
-import { Prompts, Toasts } from "../shared/ui";
-import { Cfg, openDialog, roomName, S, set } from "./state";
+import { Prompts, toast, Toasts } from "../shared/ui";
+import { Cfg, License, openDialog, roomName, S, set, st, UNLIMITED, UPDATE_URL } from "./state";
+import { newer } from "./logic/semver.ts";
 import { startHub } from "./hub";
 import { Toolbar } from "./Toolbar";
 import { Stage } from "./Stage";
@@ -72,8 +73,22 @@ function Login() {
 }
 
 function Shell() {
+  const limitHit = S.use((s) => s.limitHit);
+  useEffect(() => {
+    invoke<License>("license_get").then((license) => set({ license }), () => {});
+    // quiet update check: offline / no answer is fine
+    invoke<{ version: string; current: string }>("update_check", { url: st().cfg?.settings.updateUrl || UPDATE_URL })
+      .then((r) => r && newer(r.version, r.current) && toast(`LanLab ${r.version} is available — Settings → Updates`), () => {});
+  }, []);
   return (
     <div className="app">
+      {limitHit > 0 && (
+        <div className="lic-banner" role="alert">
+          Student limit reached: your license allows {limitHit} students, more computers were refused.
+          <button className="btn sm" onClick={() => openDialog("about")}>License…</button>
+          <button className="btn sm ghost" onClick={() => set({ limitHit: 0 })}>Dismiss</button>
+        </div>
+      )}
       <Toolbar />
       <div className="app-main">
         <Stage />
@@ -88,6 +103,7 @@ function StatusBar() {
   const students = S.use((s) => s.students);
   const sel = S.use((s) => s.sel);
   const cfg = S.use((s) => s.cfg);
+  const lic = S.use((s) => s.license);
   const all = Object.values(students);
   const on = all.filter((s) => s.online);
   return (
@@ -96,6 +112,11 @@ function StatusBar() {
       <span>Online <b>{on.length}</b></span>
       <span>Logged in <b>{on.filter((s) => s.login).length}</b></span>
       <span>Selected <b>{sel.length}</b></span>
+      {lic && lic.mode !== "Licensed" && (
+        <button className="btn sm ghost lic-badge" title={`License: ${lic.mode} — open About → License`} onClick={() => openDialog("about")}>
+          {lic.mode === "Trial" ? `Trial: ${lic.daysLeft ?? 0} days left` : `Unlicensed: ${lic.maxStudents === UNLIMITED ? "unlimited" : lic.maxStudents} students`}
+        </button>
+      )}
       <span className="key">
         <button className="btn sm ghost" onClick={() => openDialog("pairing")}><MonitorSmartphone size={13} />Add computers</button>
         Room <b>{roomName()}</b> · Channel <b>{cfg?.channel}</b>

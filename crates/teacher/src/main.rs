@@ -3,12 +3,12 @@
 //! commands out to them, serves media over HTTP and runs the audio/video engines.
 //! Almost all classroom logic lives in the React UI; this is the transport.
 
-use labcore::{audio::Audio, auth, diag, logln, net, nettest, pair, secure, sys, video::Caster, video::VideoTx, CONTROL_PORT, HTTP_PORT};
+use labcore::{audio::Audio, auth, diag, license, logln, net, nettest, pair, secure, sys, video::Caster, video::VideoTx, CONTROL_PORT, HTTP_PORT};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -58,6 +58,9 @@ struct St {
     uploads: Mutex<HashMap<(String, String), std::fs::File>>,
     beacon: Arc<Mutex<Value>>,
     pairing: Mutex<Option<Pairing>>,
+    /// `license_get` answer, recomputed at startup, hourly and on `license_load`.
+    license: Mutex<Value>,
+    max_students: AtomicU32,
 }
 
 static CONN_GEN: AtomicU64 = AtomicU64::new(1);
@@ -97,6 +100,51 @@ impl St {
             }
         };
         *self.beacon.lock().unwrap() = serde_json::to_value(b).unwrap_or_default();
+    }
+    /// Trial state from the config; a MAC that doesn't match this machine ends the trial for good.
+    /// Also persists `last_seen = max(last_seen, today)`.
+    fn trial_state(&self, machine: &str, today: &str) -> license::TrialState {
+        let mut c = self.cfg.lock().unwrap();
+        let stored = serde_json::from_value::<license::TrialState>(c["trial"].clone()).ok();
+        let mut t = match stored {
+            Some(t) if c["trial"]["mac"].as_str() == Some(license::trial_mac(&t, machine).as_str()) => t,
+            None if c.get("trial").is_none() => license::TrialState { first_run: today.into(), last_seen: today.into() },
+            _ => {
+                logln!("trial state does not match this computer: trial ended");
+                license::TrialState { first_run: "1970-01-01".into(), last_seen: today.into() }
+            }
+        };
+        if today > t.last_seen.as_str() {
+            t.last_seen = today.into();
+        }
+        let mut v = serde_json::to_value(&t).unwrap_or_default();
+        v["mac"] = json!(license::trial_mac(&t, machine));
+        if c["trial"] != v {
+            c["trial"] = v;
+            drop(c);
+            self.save().map_err(|e| logln!("saving trial state: {e}")).ok();
+        }
+        t
+    }
+    /// Recompute the entitlement from `license.lic` + trial state.
+    fn refresh_license(&self) -> Value {
+        let machine = license::machine_code();
+        let today = license::today();
+        let trial = self.trial_state(&machine, &today);
+        let lic = std::fs::read_to_string(cfg_dir().join("license.lic"))
+            .ok()
+            .and_then(|t| license::verify_license(&t, license::vendor_public_key()).map_err(|e| logln!("license.lic: {e:#}")).ok());
+        let e = license::entitlement(lic.as_ref(), &machine, &today, &trial);
+        self.max_students.store(e.max_students, Ordering::Relaxed);
+        let mut v = serde_json::to_value(&e).unwrap_or_default();
+        v["expires"] = json!(lic.and_then(|l| l.expires));
+        v["machine"] = json!(machine);
+        let mut cur = self.license.lock().unwrap();
+        if *cur != v {
+            logln!("license: {:?}, max {} students", e.mode, e.max_students);
+        }
+        *cur = v.clone();
+        v
     }
     fn targets(&self, ids: &[String]) -> Vec<Out> {
         let c = self.conns.lock().unwrap();
@@ -158,7 +206,7 @@ fn cfg_set(st: State<St>, patch: Value) -> Res<()> {
     {
         let mut c = st.cfg.lock().unwrap();
         for (k, v) in patch.as_object().ok_or("patch must be an object")? {
-            if !matches!(k.as_str(), "salt" | "accounts" | "key" | "channel") {
+            if !matches!(k.as_str(), "salt" | "accounts" | "key" | "channel" | "trial") {
                 c[k] = v.clone();
             }
         }
@@ -289,7 +337,23 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
     let (tx, mut rx) = mpsc::channel::<(Value, net::Bin)>(512);
     let gen = CONN_GEN.fetch_add(1, Ordering::Relaxed);
     let st = app.state::<St>();
-    st.conns.lock().unwrap().insert(id.clone(), Conn { tx: tx.clone(), gen });
+    let max = st.max_students.load(Ordering::Relaxed) as usize;
+    let refused = {
+        let mut c = st.conns.lock().unwrap();
+        // a reconnect replaces its own slot; only a newcomer beyond the limit is refused
+        let full = !c.contains_key(&id) && c.len() >= max;
+        if !full {
+            c.insert(id.clone(), Conn { tx: tx.clone(), gen });
+        }
+        full
+    };
+    if refused {
+        w.write_frame(&json!({"t": "err", "what": "license", "error": "student limit reached"}), &[]).await.ok();
+        app.emit("license_limit", json!({"max": max})).ok();
+        // let the frame arrive before the socket closes (unread input would reset it)
+        tokio::time::timeout(Duration::from_secs(2), async { while r.read_frame().await.is_ok() {} }).await.ok();
+        return Ok(());
+    }
     let writer = tauri::async_runtime::spawn(async move {
         while let Some((m, b)) = rx.recv().await {
             if w.write_frame(&m, &b).await.is_err() {
@@ -620,6 +684,97 @@ fn share(st: State<St>, path: String) -> Res<String> {
     Ok(format!("/f/{tok}/{}", pct(&name)))
 }
 
+// ---------------- licensing ----------------
+
+#[tauri::command]
+fn license_get(st: State<St>) -> Value {
+    st.license.lock().unwrap().clone()
+}
+
+/// Verify a `.lic` for this computer, then keep a copy as `license.lic` in the config dir.
+#[tauri::command]
+fn license_load(app: AppHandle, st: State<St>, path: String) -> Res<Value> {
+    let text = std::fs::read_to_string(&path).map_err(er)?;
+    let lic = license::verify_license(&text, license::vendor_public_key()).map_err(|e| format!("Not a valid LanLab license: {e}"))?;
+    let machine = license::machine_code();
+    if !lic.machine.eq_ignore_ascii_case(&machine) {
+        return Err(format!("This license is for computer {}, but this computer's code is {machine}", lic.machine));
+    }
+    std::fs::create_dir_all(cfg_dir()).map_err(er)?;
+    std::fs::write(cfg_dir().join("license.lic"), text).map_err(er)?;
+    let v = st.refresh_license();
+    app.emit("license", &v).ok();
+    Ok(v)
+}
+
+// ---------------- updates ----------------
+
+fn fetch_json(url: &str) -> anyhow::Result<Value> {
+    let v: Value = serde_json::from_str(&ureq::get(url).timeout(Duration::from_secs(20)).call()?.into_string()?)?;
+    anyhow::ensure!(v["version"].is_string(), "no version in {url}");
+    Ok(v)
+}
+
+/// Last path segment of a download URL, safe as a local file name.
+fn url_file(url: &str) -> String {
+    sys::safe_name(url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").replace("%20", " ").as_str())
+}
+
+/// Fetch `latest.json`; adds `current` (this app's version).
+#[tauri::command]
+async fn update_check(url: String) -> Res<Value> {
+    let mut v = tauri::async_runtime::spawn_blocking(move || fetch_json(&url)).await.map_err(er)?.map_err(er)?;
+    v["current"] = json!(labcore::VERSION);
+    Ok(v)
+}
+
+/// Download the student installers + `.sig`s named in `latest.json` into Documents/LanLab/Updates
+/// (each checked against the vendor key), and keep that `latest.json` beside them.
+#[tauri::command]
+async fn update_download(url: String) -> Res<Value> {
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Value> {
+        let latest = fetch_json(&url)?;
+        let dir = docs_dir("Updates");
+        std::fs::create_dir_all(&dir)?;
+        for key in ["student-windows", "student-linux"] {
+            let Some(u) = latest["files"][key].as_str() else { continue };
+            let name = url_file(u);
+            let (path, sig) = (dir.join(&name), dir.join(format!("{name}.sig")));
+            sys::download(u, &path, |_, _| {})?;
+            sys::download(&format!("{u}.sig"), &sig, |_, _| {})?;
+            if !license::verify_file(&std::fs::read(&path)?, std::fs::read_to_string(&sig)?.trim(), license::vendor_public_key()) {
+                std::fs::remove_file(&path).ok();
+                std::fs::remove_file(&sig).ok();
+                anyhow::bail!("{name}: bad signature, not saved");
+            }
+        }
+        std::fs::write(dir.join("latest.json"), serde_json::to_vec_pretty(&latest)?)?;
+        Ok(json!({"version": latest["version"], "dir": dir}))
+    })
+    .await
+    .map_err(er)?
+    .map_err(er)
+}
+
+/// Student packages already in Documents/LanLab/Updates: `{version, windows?, linux?: {path, name, sig}}` or null.
+#[tauri::command]
+fn update_local() -> Value {
+    let dir = docs_dir("Updates");
+    let Some(latest) = std::fs::read(dir.join("latest.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+        return Value::Null;
+    };
+    let mut out = json!({"version": latest["version"]});
+    for (key, os) in [("student-windows", "windows"), ("student-linux", "linux")] {
+        let Some(u) = latest["files"][key].as_str() else { continue };
+        let name = url_file(u);
+        let path = dir.join(&name);
+        if let (true, Ok(sig)) = (path.is_file(), std::fs::read_to_string(dir.join(format!("{name}.sig")))) {
+            out[os] = json!({"path": path, "name": name, "sig": sig.trim()});
+        }
+    }
+    out
+}
+
 // ---------------- support ----------------
 
 /// Network test: tell the students, then send the numbered packets to this room's class groups.
@@ -854,8 +1009,11 @@ fn main() {
         uploads: Mutex::default(),
         beacon: Arc::new(Mutex::new(json!({}))),
         pairing: Mutex::default(),
+        license: Mutex::new(Value::Null),
+        max_students: AtomicU32::new(0),
     };
     st.save().ok();
+    st.refresh_license();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -875,6 +1033,15 @@ fn main() {
             }
             .unwrap()
         })
+        .setup(|app| {
+            let a = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(3600));
+                let v = a.state::<St>().refresh_license();
+                a.emit("license", v).ok();
+            });
+            Ok(())
+        })
         .on_window_event(|w, ev| {
             if w.label() == "main" && matches!(ev, tauri::WindowEvent::Destroyed) {
                 w.app_handle().exit(0);
@@ -884,7 +1051,8 @@ fn main() {
             cfg_get, cfg_set, accounts_set, login, send, send_files, audio_routes, audio_devices, audio_input, audio_gain,
             audio_level, rec_start, rec_stop, cast_start, cast_stop, push_frame, share, local_ip, wol, read_text,
             write_text, write_blob, list_dir, open_path, default_dir, set_upload_dir, screenshot, monitors, open_window,
-            pairing_open, pairing_close, nettest, diag_export
+            pairing_open, pairing_close, nettest, diag_export, license_get, license_load, update_check, update_download,
+            update_local
         ])
         .run(tauri::generate_context!())
         .expect("error while running LanLab Teacher");

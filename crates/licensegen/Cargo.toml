@@ -1,0 +1,16 @@
+[package]
+name = "lanlab-licensegen"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+labcore.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# workspace tauri enables protocol-asset, so tauri.conf.json must enable it too (empty scope)
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true

@@ -2,7 +2,7 @@
 import { listen } from "../shared/tauri";
 import { createStore } from "../shared/store";
 import { toast } from "../shared/ui";
-import { displayName, patchStudent, reapplyVoiceTo, S, send, st, StudentInfo, G } from "./state";
+import { displayName, patchStudent, reapplyVoiceTo, S, send, st, StudentInfo, G, License } from "./state";
 
 type Msg = { t: string; [k: string]: any };
 const bus = new EventTarget();
@@ -100,6 +100,8 @@ export function startHub() {
     }
     bus.dispatchEvent(new CustomEvent("msg", { detail: { id, msg } }));
   });
+  listen<License>("license", ({ payload }) => S.set({ license: payload }));
+  listen<{ max: number }>("license_limit", ({ payload }) => S.set({ limitHit: payload.max }));
   listen<string>("toast", ({ payload }) => toast(payload, true));
   listen<{ tid: string; done: number; total: number; finished?: boolean }>("xfer", ({ payload: p }) => xfers.set((x) => ({ list: { ...x.list, [p.tid]: p } })));
   listen<string>("thumb", ({ payload: id }) => patchStudent(id, { thumbAt: Date.now() }));

@@ -23,6 +23,14 @@ export interface Student {
   wayland?: boolean; // student reported a Wayland session (screen features need Xorg)
 }
 
+/** `license_get` (spec stage 3 §7); maxStudents 4294967295 = unlimited. */
+export interface License {
+  mode: "Licensed" | "Trial" | "TrialEnded" | "Expired" | "WrongMachine" | "ClockRollback";
+  maxStudents: number; daysLeft: number | null; customer: string | null; expires: string | null; machine: string;
+}
+export const UNLIMITED = 4294967295;
+export const UPDATE_URL = "https://github.com/atasanbratan/lanlab-releases/releases/latest/download/latest.json";
+
 export type Panel =
   | "functions" | "multi" | "interpret" | "roleplay" | "groupchat" | "topic" | "groupteach" | "exam" | "exercise" | "monitor";
 
@@ -64,6 +72,9 @@ export const S = createStore({
   pairing: null as null | { pin: string; room: string },
   /** computers paired since the app started */
   paired: [] as { info: Partial<StudentInfo>; ts: number }[],
+  license: null as License | null,
+  /** a student was refused because of the license limit (the limit then), 0 = no */
+  limitHit: 0,
 });
 
 export const roomName = () => st().cfg?.room?.trim() || st().session?.defaultRoom || "";

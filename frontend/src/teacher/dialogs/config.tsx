@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Plus, Trash } from "lucide-react";
 import { invoke, pickFile, pickSave } from "../../shared/tauri";
 import { Dialog, prompt, toast, toastErr } from "../../shared/ui";
-import { Cfg, closeDialog, displayName, S, saveCfg, send, st, targets } from "../state";
+import { Cfg, closeDialog, displayName, S, saveCfg, send, st, targets, UPDATE_URL } from "../state";
+import { newer } from "../logic/semver.ts";
 import { TOOLS } from "../Toolbar";
 
 // ---------- internet access control ----------
@@ -158,7 +159,7 @@ export function GroupsDialog() {
 
 // ---------- settings ----------
 
-const TABS = ["General", "Screen broadcast", "Students", "Classroom", "Accounts"];
+const TABS = ["General", "Screen broadcast", "Students", "Classroom", "Accounts", "Updates"];
 
 export function SettingsDialog() {
   const [tab, setTab] = useState(0);
@@ -221,7 +222,45 @@ export function SettingsDialog() {
         </div>
       )}
       {tab === 4 && <Accounts />}
+      {tab === 5 && <Updates />}
     </Dialog>
+  );
+}
+
+type Latest = { version: string; notes?: string; current: string; files: Record<string, string> };
+
+function Updates() {
+  const s = S.use((x) => x.cfg!.settings);
+  const url = s.updateUrl || UPDATE_URL;
+  const [res, setRes] = useState<Latest | string | null>(null);
+  const [busy, setBusy] = useState("");
+  const check = async () => {
+    setBusy("check");
+    setRes(await invoke<Latest>("update_check", { url }).catch((e) => `Check failed: ${e}`));
+    setBusy("");
+  };
+  const download = async () => {
+    setBusy("download");
+    await invoke<{ version: string; dir: string }>("update_download", { url })
+      .then((r) => toast(`Student updates ${r.version} saved to ${r.dir} — use Tools → Update students`), toastErr);
+    setBusy("");
+  };
+  const teacherFile = typeof res === "object" && res ? res.files[navigator.userAgent.includes("Windows") ? "teacher-windows" : "teacher-linux"] : "";
+  return (
+    <div className="col">
+      <label className="field">Update address<input className="input" value={s.updateUrl ?? ""} placeholder={UPDATE_URL} onChange={(e) => saveCfg({ settings: { ...st().cfg!.settings, updateUrl: e.target.value.trim() } })} /></label>
+      <div className="row">
+        <button className="btn" disabled={!!busy} onClick={check}>{busy === "check" ? "Checking…" : "Check now"}</button>
+        <button className="btn ghost" disabled={!!busy} onClick={download}>{busy === "download" ? "Downloading…" : "Download student updates"}</button>
+      </div>
+      {typeof res === "string" && <div style={{ color: "var(--bad)" }}>{res}</div>}
+      {res && typeof res === "object" && (newer(res.version, res.current)
+        ? <div className="row"><b>Update available: {res.version}</b><span className="muted">(you have {res.current})</span>
+            {teacherFile && <button className="btn sm ghost" onClick={() => invoke("open_path", { path: teacherFile }).catch(toastErr)}>Download teacher update</button>}</div>
+        : <div>LanLab is up to date ({res.current}; latest {res.version}).</div>)}
+      {res && typeof res === "object" && res.notes && <div className="muted small" style={{ whiteSpace: "pre-wrap" }}>{res.notes}</div>}
+      <div className="muted small">“Download student updates” saves the signed student installers into Documents\LanLab\Updates. Then use Tools → Update students to install them on older student computers over the network; students only install packages signed by the LanLab vendor.</div>
+    </div>
   );
 }
 
