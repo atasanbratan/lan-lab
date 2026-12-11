@@ -76,6 +76,7 @@ export const TOOLS: Tool[] = [
       { label: "Remote logon", run: () => send(targets(), { t: "logon_prompt" }) },
       { label: "Remote uninstall", run: remoteUninstall },
       { label: "Network test", sep: true, run: () => openDialog("nettest") },
+      { label: "Update students", run: () => openDialog("updateStudents") },
     ],
   },
   { id: "stop", label: "Stop", icon: <OctagonX />, cls: "stop", run: () => { stopAll(); closeDialog(); } },

@@ -2,10 +2,11 @@
 import { listen } from "../shared/tauri";
 import { createStore } from "../shared/store";
 import { toast } from "../shared/ui";
-import { displayName, patchStudent, reapplyVoiceTo, S, send, st, StudentInfo, G } from "./state";
+import { displayName, patchStudent, reapplyVoiceTo, S, send, st, StudentInfo, G, License } from "./state";
 
 type Msg = { t: string; [k: string]: any };
 const bus = new EventTarget();
+export const CHAT_MAX = 200;
 
 export function onStudentMsg(t: string, f: (id: string, m: Msg) => void): () => void {
   const h = (e: Event) => {
@@ -69,7 +70,13 @@ export function startHub() {
     S.set((s) => ({ paired: [...s.paired, { info, ts: Date.now() }] }));
     toast(`Added ${info.host ?? info.ip ?? "a computer"}`);
   });
-  listen<{ pin: string }>("pairing", ({ payload: { pin } }) => S.set((s) => (s.pairing ? { pairing: { ...s.pairing, pin } } : {})));
+  listen<{ pin?: string; closed?: boolean }>("pairing", ({ payload: { pin, closed } }) => {
+    if (closed) {
+      // the teacher backend stops pairing after too many wrong PINs
+      S.set((s) => ({ pairing: null, dialog: s.dialog?.id === "pairing" ? null : s.dialog }));
+      toast("Adding computers was stopped after too many wrong PINs. Open “Add computers” again to continue.", true);
+    } else if (pin) S.set((s) => (s.pairing ? { pairing: { ...s.pairing, pin } } : {}));
+  });
   listen<{ id: string; msg: Msg }>("msg", ({ payload: { id, msg } }) => {
     const s = st().students[id];
     const who = s ? displayName(s) : id;
@@ -79,15 +86,16 @@ export function startHub() {
         if (msg.on) toast(`✋ ${who} is asking for help`);
         break;
       case "chat":
-        chats.set((c) => ({ log: { ...c.log, [id]: [...(c.log[id] ?? []), { me: false, text: msg.text, ts: Date.now() }] }, unread: { ...c.unread, [id]: (c.unread[id] ?? 0) + 1 } }));
-        toast(`💬 ${who}: ${String(msg.text).slice(0, 80)}`);
+        // student-provided: coerce to string; keep the last CHAT_MAX lines per student
+        chats.set((c) => ({ log: { ...c.log, [id]: [...(c.log[id] ?? []), { me: false, text: String(msg.text ?? ""), ts: Date.now() }].slice(-CHAT_MAX) }, unread: { ...c.unread, [id]: (c.unread[id] ?? 0) + 1 } }));
+        toast(`💬 ${who}: ${String(msg.text ?? "").slice(0, 80)}`);
         break;
       case "err":
         toast(`${who}: "${msg.what}" failed — ${msg.error}`, true);
         break;
       case "uploaded":
         if (msg.kind === "Submitted" || msg.kind === "Practice") {
-          files.set((f) => ({ list: [{ id, who, path: msg.path, kind: msg.kind, ts: Date.now() }, ...f.list] }));
+          files.set((f) => ({ list: [{ id, who, path: String(msg.path ?? ""), kind: msg.kind, ts: Date.now() }, ...f.list] }));
           if (st().cfg!.settings.notifySubmit !== false) toast(`📄 ${who} submitted ${String(msg.path).split(/[\\/]/).pop()}`);
         }
         break;
@@ -95,11 +103,13 @@ export function startHub() {
         if (msg.what === "wayland") patchStudent(id, { wayland: true });
         break;
       case "login":
-        patchStudent(id, { login: msg.name, sid: msg.sid });
+        patchStudent(id, { login: String(msg.name ?? ""), sid: msg.sid == null ? msg.sid : String(msg.sid) });
         break;
     }
     bus.dispatchEvent(new CustomEvent("msg", { detail: { id, msg } }));
   });
+  listen<License>("license", ({ payload }) => S.set({ license: payload }));
+  listen<{ max: number }>("license_limit", ({ payload }) => S.set({ limitHit: payload.max }));
   listen<string>("toast", ({ payload }) => toast(payload, true));
   listen<{ tid: string; done: number; total: number; finished?: boolean }>("xfer", ({ payload: p }) => xfers.set((x) => ({ list: { ...x.list, [p.tid]: p } })));
   listen<string>("thumb", ({ payload: id }) => patchStudent(id, { thumbAt: Date.now() }));

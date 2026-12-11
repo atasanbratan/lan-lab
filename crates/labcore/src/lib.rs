@@ -4,6 +4,7 @@
 pub mod audio;
 pub mod auth;
 pub mod diag;
+pub mod license;
 pub mod net;
 pub mod nettest;
 pub mod pair;

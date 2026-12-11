@@ -8,6 +8,8 @@ import { onStudentMsg } from "../hub";
 
 type Kind = "buzz" | "choice" | "oral" | "write";
 type Answer = { id: string; value: unknown; at: number };
+/** A choice answer as a list of option indexes (anything else — old round, other kind, bad client — counts as none). */
+const picks = (v: unknown): number[] => (Array.isArray(v) ? v.filter((x): x is number => typeof x === "number") : []);
 
 /** Class exercise: buzzer, quick choice, oral answer, short writing; answers come back live. */
 export function ExercisePanel() {
@@ -52,7 +54,7 @@ export function ExercisePanel() {
     send(onlineIds(), { t: "quiz_end", correct: kind === "choice" ? correct : null });
     if (kind === "choice" && correct.length)
       answers.forEach((a) => {
-        const ok = JSON.stringify([...((a.value as number[]) ?? [])].sort()) === JSON.stringify([...correct].sort());
+        const ok = JSON.stringify([...picks(a.value)].sort()) === JSON.stringify([...correct].sort());
         patchStudent(a.id, { score: ok ? "✓" : "✗" });
       });
   };
@@ -73,12 +75,13 @@ export function ExercisePanel() {
       setQs(parsed.map((q) => ({ text: q.text, options: q.options, answer: q.answer })));
       setQi(0);
       setKind("choice");
+      setAnswers([]);
     } catch (e) {
       toastErr(e);
     }
   };
-  const counts = Array.from({ length: n }, (_, k) => answers.filter((a) => ((a.value as number[]) ?? []).includes?.(k)).length);
-  const K = (k: Kind, icon: React.ReactNode, l: string) => <button className={"btn sm" + (kind === k ? " on" : " ghost")} disabled={live} onClick={() => setKind(k)}>{icon}{l}</button>;
+  const counts = Array.from({ length: n }, (_, k) => answers.filter((a) => picks(a.value).includes(k)).length);
+  const K = (k: Kind, icon: React.ReactNode, l: string) => <button className={"btn sm" + (kind === k ? " on" : " ghost")} disabled={live} onClick={() => { setKind(k); setAnswers([]); }}>{icon}{l}</button>;
   return (
     <>
       <div className="row wrap">{K("buzz", <BellRing size={13} />, "Buzzer")}{K("choice", <FileText size={13} />, "Choice")}{K("oral", <Mic size={13} />, "Oral answer")}{K("write", <PenLine size={13} />, "Writing")}</div>
@@ -109,7 +112,7 @@ export function ExercisePanel() {
               <div key={a.id} className="item">
                 <span className="chip">{i + 1}</span>
                 <span className="ellipsis grow">{students[a.id] ? displayName(students[a.id]) : a.id}
-                  {kind === "choice" && <b> — {((a.value as number[]) ?? []).map(letter).join(",")}</b>}
+                  {kind === "choice" && <b> — {picks(a.value).map(letter).join(",")}</b>}
                   {kind === "write" && <span className="muted"> — {String(a.value ?? "")}</span>}</span>
                 {kind === "oral" && (a.value as any)?.path && <button className="btn sm ghost" onClick={() => openDialog("player", { path: (a.value as any).path })}>Play</button>}
                 {(kind === "buzz" || kind === "oral") && <button className={"btn sm" + (speaker === a.id ? " on" : " ghost")} onClick={() => allowSpeak(speaker === a.id ? null : a.id)}><Mic size={12} />{speaker === a.id ? "Stop" : "Speak"}</button>}

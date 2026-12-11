@@ -2,7 +2,7 @@
 //! runs privileged commands, and relays everything else to the per-user agent over local IPC.
 
 use anyhow::{anyhow, bail, ensure, Result};
-use labcore::{auth, net, pair, secure, sys, CONTROL_PORT};
+use labcore::{auth, license, net, pair, secure, sys, CONTROL_PORT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
@@ -189,6 +189,8 @@ impl Svc {
 
 async fn teacher_loop(svc: Arc<Svc>) {
     let mut kick = svc.kick.subscribe();
+    // anyone can repeat our teacher's kid in a beacon: try every match, the last good address first
+    let mut last_ip: Option<Ipv4Addr> = None;
     loop {
         let key = svc.cfg.lock().unwrap().key.clone();
         if key.is_empty() {
@@ -200,15 +202,25 @@ async fn teacher_loop(svc: Arc<Svc>) {
         }
         let kid = auth::key_id(&key);
         let seen = tokio::task::spawn_blocking(|| net::listen_beacons(Duration::from_secs(3))).await.unwrap_or_default();
-        if let Some((ip, b)) = seen.into_iter().find(|(_, b)| b.kid == kid) {
-            kick.borrow_and_update();
+        let mut cands: Vec<_> = seen.into_iter().filter(|(_, b)| b.kid == kid).collect();
+        cands.sort_by_key(|(ip, _)| Some(*ip) != last_ip);
+        kick.borrow_and_update();
+        for (ip, b) in cands {
             match session(&svc, ip, &b, &key, &mut kick).await {
                 Ok(()) => logln!("teacher session closed"),
-                Err(e) => logln!("teacher session: {e:#}"),
+                Err(e) => logln!("teacher session {ip}: {e:#}"),
             }
-            svc.to_teacher.lock().unwrap().take();
+            // set only once the teacher proved the classroom key
+            let authed = svc.to_teacher.lock().unwrap().take().is_some();
             *svc.teacher.lock().unwrap() = Value::Null;
             svc.push_state();
+            if authed {
+                last_ip = Some(ip);
+                break;
+            }
+            if kick.has_changed().unwrap_or(true) {
+                break;
+            }
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
@@ -299,15 +311,22 @@ async fn on_teacher(svc: &Arc<Svc>, f: net::Frame) {
                 power_timeouts(svc, m["monitorOff"].as_u64().unwrap_or(0) as u32, m["standby"].as_u64().unwrap_or(0) as u32)?;
                 false
             }
-            "update" => bail!("not implemented"),
+            "update" => {
+                tokio::spawn(update(svc.clone(), m.clone()));
+                false
+            }
             "command" | "run" if !svc.cfg.lock().unwrap().allow_commands => bail!("disabled on this computer"),
             "set_admin" => {
-                {
+                // the teacher sends it on every join: only write the config when it changes
+                let changed = {
                     let mut c = svc.cfg.lock().unwrap();
-                    c.admin = auth::hash_password(&c.salt, &s("password"));
+                    let h = auth::hash_password(&c.salt, &s("password"));
+                    std::mem::replace(&mut c.admin, h) != c.admin
+                };
+                if changed {
+                    svc.save()?;
                 }
-                svc.save()?;
-                true
+                false // carries the password in clear: never hand it to the agent (runs as the student)
             }
             _ => true,
         })
@@ -333,6 +352,100 @@ async fn on_teacher(svc: &Arc<Svc>, f: net::Frame) {
         logln!("teacher removed this computer from the classroom");
         svc.unpair().map_err(|e| logln!("unpair: {e:#}")).ok();
     }
+}
+
+// ---------------- signed updates ----------------
+
+/// "x.y.z" (leading v, -pre / +build ignored) as comparable numbers.
+fn version(v: &str) -> Vec<u64> {
+    let core = v.trim().trim_start_matches('v').split(['-', '+']).next().unwrap_or("");
+    let mut p: Vec<u64> = core.split('.').map(|x| x.parse().unwrap_or(0)).collect();
+    p.resize(p.len().max(3), 0);
+    p
+}
+
+/// `update` from the teacher: download the package from the teacher's media server, check the vendor
+/// signature and that it is newer, then install it detached. Replies `update_r`.
+async fn update(svc: Arc<Svc>, m: Value) {
+    let teacher = svc.teacher.lock().unwrap().clone();
+    let dir = svc.cfg_path.with_file_name("updates");
+    let r = tokio::task::spawn_blocking(move || do_update(&teacher, &m, &dir)).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
+    let reply = match r {
+        Ok(true) => json!({"t": "update_r", "ok": true, "dryRun": true}),
+        Ok(false) => json!({"t": "update_r", "ok": true}),
+        Err(e) => {
+            logln!("update refused: {e:#}");
+            json!({"t": "update_r", "ok": false, "error": e.to_string()})
+        }
+    };
+    svc.send_teacher(reply);
+}
+
+/// Ok(true) = dry run (verified only).
+fn do_update(teacher: &Value, m: &Value, dir: &Path) -> Result<bool> {
+    let ver = m["version"].as_str().unwrap_or("");
+    ensure!(version(ver) > version(labcore::VERSION), "version {ver} is not newer than the installed {}", labcore::VERSION);
+    let name = sys::safe_name(m["name"].as_str().unwrap_or(""));
+    let url = m["url"].as_str().unwrap_or("");
+    let url = if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_string()
+    } else {
+        ensure!(url.starts_with('/') && teacher["ip"].is_string(), "no teacher download address");
+        format!("http://{}:{}{url}", teacher["ip"].as_str().unwrap_or(""), teacher["http"].as_u64().unwrap_or(labcore::HTTP_PORT as u64))
+    };
+    // inside the service's admin-only config dir, so nobody can swap the file between check and install
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(&name);
+    sys::download(&url, &path, |_, _| {})?;
+    if !license::verify_file(&std::fs::read(&path)?, m["sig"].as_str().unwrap_or("").trim(), license::vendor_public_key()) {
+        std::fs::remove_file(&path).ok();
+        bail!("bad signature: {name} is not signed by the LanLab vendor");
+    }
+    if std::env::var("LANLAB_UPDATE_DRYRUN").as_deref() == Ok("1") {
+        logln!("update {ver} verified (dry run, not installed)");
+        std::fs::remove_file(&path).ok();
+        return Ok(true);
+    }
+    logln!("installing update {ver} from {name}");
+    install(&path)?;
+    Ok(false)
+}
+
+/// Start the installer so that it outlives this service (the installer stops and restarts it).
+fn install(path: &Path) -> Result<()> {
+    use std::process::{Command, Stdio};
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x8;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let run = |flags| Command::new(path).arg("/S").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
+        // breakaway is refused inside a job that forbids it: then start it plainly
+        run(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+            .or_else(|_| run(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP))
+            .map_err(|e| anyhow!("cannot start the installer: {e}"))?;
+    }
+    #[cfg(unix)]
+    {
+        let script = r#"DEBIAN_FRONTEND=noninteractive apt-get install -y "$1" || dpkg -i "$1""#;
+        let p = path.to_string_lossy().to_string();
+        if Path::new("/run/systemd/system").exists() {
+            // own transient unit: stopping lanlab-studentd.service during the upgrade kills its whole cgroup
+            let unit = format!("lanlab-update-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
+            sys::run("systemd-run", &["--collect", "--unit", &unit, "sh", "-c", script, "sh", &p])?;
+        } else {
+            Command::new("setsid")
+                .args(["sh", "-c", script, "sh", &p])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| anyhow!("cannot start the installer: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn power(action: &str, force: bool, user: &str) -> Result<()> {
@@ -377,7 +490,14 @@ async fn ipc_server(svc: Arc<Svc>, port: u16) -> Result<()> {
     logln!("IPC listening on 127.0.0.1:{port}");
     let gens = AtomicU64::new(1);
     loop {
-        let (s, _) = l.accept().await?;
+        let s = match l.accept().await {
+            Ok((s, _)) => s,
+            Err(e) => {
+                logln!("IPC accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         s.set_nodelay(true).ok();
         let gen = gens.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel::<Out>(256);

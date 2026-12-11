@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::time::timeout;
@@ -600,6 +601,178 @@ async fn second_agent_replaces_first() {
         assert_eq!(f.msg["text"], "to-current");
         let ts = types(&collect(&mut first.rx, secs(2)).await);
         assert!(!ts.contains(&"chat".to_string()), "replaced agent still receives teacher frames: {ts:?}");
+        Ok(())
+    })
+    .await
+}
+
+// ---------------- hostile LAN / local peers (security audit) ----------------
+// Profiles 7-9 (10-17 above, 18-20 in update.rs; 0 is the installed service's IPC port).
+
+/// Beacons repeating our teacher's kid from other addresses (a dead one and a hostile one that answers
+/// with a bad proof), sent every 10 ms so they are heard before the real beacon in nearly every listen
+/// window. The service must still reach and authenticate the real teacher.
+#[tokio::test]
+async fn spoofed_beacons_with_our_kid_do_not_block_the_real_teacher() {
+    run(async {
+        // other loopback addresses so (ip, kid) differs from the real teacher's 127.0.0.1
+        let (Ok(udp), Ok(hostile)) = (UdpSocket::bind("127.0.0.2:0").await, TcpListener::bind("127.0.0.2:0").await) else {
+            eprintln!("SKIP: cannot bind 127.0.0.2 on this platform");
+            return Ok(());
+        };
+        let dead_port = std::net::TcpListener::bind("127.0.0.3:0")?.local_addr()?.port(); // dropped: refuses
+        let udp3 = UdpSocket::bind("127.0.0.3:0").await?;
+
+        let svc = Service::start(7)?;
+        let mut t = Teacher::start().await?;
+        let kid = auth::key_id(&t.key);
+        let spoof = |port: u16| {
+            serde_json::to_vec(&Beacon {
+                lanlab: 2,
+                ch: 9,
+                room: ROOM.into(),
+                teacher: "Impostor".into(),
+                course: COURSE.into(),
+                port,
+                http: 47813,
+                kid: kid.clone(),
+                pairing: true,
+            })
+            .unwrap()
+        };
+        let hostile_port = hostile.local_addr()?.port();
+        let (d2, d3) = (spoof(hostile_port), spoof(dead_port));
+        tokio::spawn(async move {
+            loop {
+                let _ = udp.send_to(&d2, ("127.0.0.1", labcore::DISCOVERY_PORT)).await;
+                let _ = udp3.send_to(&d3, ("127.0.0.1", labcore::DISCOVERY_PORT)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let contacted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = contacted.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = hostile.accept().await {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    if let Ok(Ok(f)) = timeout(Duration::from_secs(5), net::read_frame(&mut s)).await {
+                        let ns = f.msg["nonce"].as_str().unwrap_or("").to_string();
+                        // proof made with the wrong key: the impostor does not know the classroom key
+                        let bad = auth::proof(&auth::new_classroom_key(), "T", &ns);
+                        let _ = net::write_frame(&mut s, &json!({"t": "welcome", "proof": bad, "nonce": auth::nonce(),
+                            "teacher": "Impostor", "course": COURSE, "http": 47813}), &[]).await;
+                    }
+                });
+            }
+        });
+
+        let mut agent = Agent::connect(&svc).await?;
+        agent.hello("alice").await?;
+        pair_ok(&mut agent, &t, "").await?;
+        let sess = t.session().await?;
+        assert_eq!(sess.hello["t"], "hello");
+        eprintln!("hostile spoof contacted {} time(s)", contacted.load(std::sync::atomic::Ordering::SeqCst));
+
+        let deadline = Instant::now() + secs(10);
+        loop {
+            let st = agent.state().await?;
+            if st["connected"] == true {
+                assert_eq!(st["teacher"]["name"], TEACHER, "connected to the impostor: {st}");
+                assert_eq!(st["teacher"]["ip"], "127.0.0.1", "{st}");
+                break;
+            }
+            ensure!(Instant::now() < deadline, "state.connected never became true: {st}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// IPC accept loop: clients that connect and reset at once (RST via zero linger), or send half a
+/// header / an over-limit header and reset, must not stop the service from serving the next agent.
+#[tokio::test]
+async fn ipc_survives_clients_that_reset_abruptly() {
+    run(async {
+        let mut svc = Service::start(8)?;
+        for i in 0..40 {
+            let mut s = TcpStream::connect(("127.0.0.1", svc.ipc)).await?;
+            match i % 3 {
+                1 => s.write_all(&[0, 0, 0]).await?,
+                2 => s.write_all(&[0xff; 8]).await?,
+                _ => {}
+            }
+            #[allow(deprecated)]
+            s.set_linger(Some(Duration::ZERO))?;
+            drop(s);
+        }
+        // burst of connects reset before the service gets to accept them
+        let mut burst = vec![];
+        for _ in 0..20 {
+            burst.push(TcpStream::connect(("127.0.0.1", svc.ipc)).await?);
+        }
+        for s in burst {
+            #[allow(deprecated)]
+            s.set_linger(Some(Duration::ZERO))?;
+            drop(s);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(svc.child.try_wait()?.is_none(), "service exited after abrupt IPC resets");
+        let mut agent = Agent::connect(&svc).await?;
+        let st = timeout(secs(10), agent.state()).await.map_err(|_| anyhow!("svc_state unanswered after resets"))??;
+        assert_eq!(st["paired"], false, "{st}");
+        Ok(())
+    })
+    .await
+}
+
+/// Teacher `set_admin` sets the admin password checked by svc_check_admin (and persists it).
+#[tokio::test]
+async fn teacher_set_admin_changes_admin_password() {
+    run(async {
+        let (svc, _t, mut agent, sess) = paired_session(9, true).await?;
+        assert_eq!(agent.call(json!({"t": "svc_check_admin", "password": ""})).await?["ok"], true, "default admin is empty");
+        let before = svc.config()["admin"].clone();
+
+        sess.send(json!({"t": "set_admin", "password": "p"}), &[]);
+        let deadline = Instant::now() + secs(10);
+        while agent.call(json!({"t": "svc_check_admin", "password": "p"})).await?["ok"] != true {
+            ensure!(Instant::now() < deadline, "set_admin from the teacher never took effect");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(agent.call(json!({"t": "svc_check_admin", "password": ""})).await?["ok"], false, "old empty password still accepted");
+        // saved right after the in-memory change: allow a moment for the file write
+        let deadline = Instant::now() + secs(5);
+        while svc.config()["admin"] == before {
+            ensure!(Instant::now() < deadline, "new admin hash not saved to studentd.json (still {before})");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        // the teacher re-sends it on every join: same password again must keep working
+        sess.send(json!({"t": "set_admin", "password": "p"}), &[]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(agent.call(json!({"t": "svc_check_admin", "password": "p"})).await?["ok"], true);
+        let r = agent.call(json!({"t": "svc_unpair", "admin": ""})).await?;
+        assert_eq!(r["ok"], false, "unpair with the old password: {r}");
+        Ok(())
+    })
+    .await
+}
+
+/// The admin password the teacher sets must stay inside the service.
+#[tokio::test]
+async fn set_admin_password_is_not_forwarded_to_agent() {
+    run(async {
+        let (_svc, _t, mut agent, sess) = paired_session(6, true).await?;
+        sess.send(json!({"t": "set_admin", "password": "p"}), &[]);
+        // marker proves forwarding is live, so absence of set_admin is meaningful
+        sess.send(json!({"t": "chat", "text": "marker"}), &[]);
+        let got = collect(&mut agent.rx, secs(3)).await;
+        let ts = types(&got);
+        assert!(ts.contains(&"chat".to_string()), "marker chat not forwarded: {ts:?}");
+        // set_admin carries the admin password in clear; the agent runs as the student, so it must stay in the service.
+        let leaked: Vec<&Frame> = got.iter().filter(|f| f.msg["t"] == "set_admin").collect();
+        assert!(leaked.is_empty(), "set_admin (with password {:?}) was forwarded to the agent", leaked[0].msg["password"]);
         Ok(())
     })
     .await

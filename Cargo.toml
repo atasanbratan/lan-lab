@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/labcore", "crates/teacher", "crates/student", "crates/e2e", "crates/studentd"]
+members = ["crates/labcore", "crates/teacher", "crates/student", "crates/e2e", "crates/studentd", "crates/licensegen"]
 resolver = "2"
 
 [workspace.dependencies]

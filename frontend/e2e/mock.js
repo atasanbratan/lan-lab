@@ -12,6 +12,7 @@
     accounts: [{ name: "admin", desc: "Administrator", perms: "*", disabled: false }],
     settings: {}, layout: {}, groups: [], commands: [{ name: "Notepad", path: "notepad.exe", args: "" }], urls: ["https://example.com"],
   };
+  Object.assign(cfg, E.cfg || {}); // scenario overrides (e.g. saved groups)
   const svcBase = { paired: true, room: "Lab 3", teacherName: "Ms. Carter", connected: true, teacher: null, name: "PC-01", host: "PC-01", allowCommands: true, version: "0.2.0" };
   const teacher = { name: "Ms. Carter", course: "English B1", ip: "127.0.0.1", http: 47813, ch: 7 };
 
@@ -28,6 +29,7 @@
     share: ({ path }) => `/f/tok123/${String(path).split(/[\\/]/).pop()}`,
     send_files: () => "tid1",
     read_text: ({ path }) => Promise.reject(`file not found: ${path}`),
+    license_get: () => ({ mode: "Trial", maxStudents: 4294967295, daysLeft: 21, customer: null, expires: null, machine: "1A2B-3C4D-5E6F-7A8B" }),
     // student
     svc_state: () => (E.svc === "down" ? Promise.reject("LanLab service is not running") : { ...svcBase, paired: E.svc !== "unpaired", connected: E.svc === "paired" }),
     svc_rooms: () => [

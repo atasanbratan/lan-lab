@@ -87,13 +87,14 @@ export function startStudent() {
   listen<{ path: string }>("file_received", ({ payload }) => toast("Received " + payload.path.split(/[\\/]/).pop()));
 }
 
+let viewSeq = 0;
 function onCmd(m: Msg) {
   switch (m.t) {
     case "view":
       if (m.v === "panel") {
         set({ view: { v: "none" } });
         showPanel();
-      } else set({ view: m, lastMedia: null });
+      } else set({ view: { ...m, seq: ++viewSeq }, lastMedia: null, examEvent: null }); // seq: each view (e.g. a new exam) remounts its component
       break;
     case "media":
       set((s) => ({ lastMedia: { ...(s.lastMedia ?? {}), ...m } }));

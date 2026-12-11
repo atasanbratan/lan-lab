@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LanLab License Manager",
+  "version": "0.1.0",
+  "identifier": "app.lanlab.licensemanager",
+  "build": {
+    "frontendDist": "../../frontend/dist",
+    "devUrl": "http://localhost:1420"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "url": "licensegen.html",
+        "title": "LanLab License Manager",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 820,
+        "minHeight": 520,
+        "center": true
+      }
+    ],
+    "security": { "csp": null, "assetProtocol": { "enable": true, "scope": [] } }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "shortDescription": "LanLab license manager (vendor only)",
+    "category": "Business"
+  }
+}

@@ -28,11 +28,16 @@ pub async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> Result<Frame> {
     let jl = r.read_u32().await? as usize;
     let bl = r.read_u32().await? as usize;
     ensure!(jl <= MAX_JSON && bl <= MAX_BIN, "frame too large");
-    let mut j = vec![0; jl];
-    r.read_exact(&mut j).await?;
-    let mut bin = vec![0; bl];
-    r.read_exact(&mut bin).await?;
+    // grow with the data actually received instead of trusting the header up front
+    let (j, bin) = (read_exact_len(r, jl).await?, read_exact_len(r, bl).await?);
     Ok(Frame { msg: parse_msg(&j)?, bin })
+}
+
+async fn read_exact_len<R: AsyncReadExt + Unpin>(r: &mut R, len: usize) -> Result<Vec<u8>> {
+    let mut v = Vec::new();
+    (&mut *r).take(len as u64).read_to_end(&mut v).await?;
+    ensure!(v.len() == len, "connection closed mid-frame");
+    Ok(v)
 }
 
 fn parse_msg(j: &[u8]) -> Result<Value> {
@@ -181,6 +186,9 @@ impl Beacon {
     }
 }
 
+/// Distinct (ip, kid) pairs kept by [`listen_beacons`]; a flood of spoofed beacons can't grow it further.
+pub const MAX_SEEN: usize = 256;
+
 /// Listen on DISCOVERY_PORT for `timeout`; every distinct (ip, kid) once, latest beacon wins.
 pub fn listen_beacons(timeout: Duration) -> Vec<(Ipv4Addr, Beacon)> {
     let mut seen: Vec<(Ipv4Addr, Beacon)> = Vec::new();
@@ -194,9 +202,10 @@ pub fn listen_beacons(timeout: Duration) -> Vec<(Ipv4Addr, Beacon)> {
         let Ok((n, SocketAddr::V4(from))) = s.recv_from(&mut buf) else { continue };
         let Some(b) = Beacon::parse(&buf[..n]) else { continue };
         let ip = *from.ip();
-        match seen.iter_mut().find(|(i, o)| *i == ip && o.kid == b.kid) {
-            Some(slot) => slot.1 = b,
-            None => seen.push((ip, b)),
+        if let Some(slot) = seen.iter_mut().find(|(i, o)| *i == ip && o.kid == b.kid) {
+            slot.1 = b;
+        } else if seen.len() < MAX_SEEN {
+            seen.push((ip, b));
         }
     }
     seen
@@ -232,6 +241,11 @@ mod tests {
         assert_eq!(f.bin, b"bin");
         a.write_all(&u32::MAX.to_be_bytes()).await.unwrap();
         a.write_all(&0u32.to_be_bytes()).await.unwrap();
+        assert!(read_frame(&mut b).await.is_err());
+        // a header promising more than arrives is an error, not a short frame
+        let (mut a, mut b) = tokio::io::duplex(1 << 16);
+        a.write_all(&[0, 0, 0, 2, 0, 0x10, 0, 0, b'{', b'}']).await.unwrap();
+        drop(a);
         assert!(read_frame(&mut b).await.is_err());
     }
 
