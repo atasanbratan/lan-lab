@@ -5,8 +5,8 @@
 //! students listen to CLASS; intercom = both talk+listen on PRIVATE; group chat =
 //! members talk+listen on their group; monitoring = teacher only listens; etc.
 //!
-//! Packets: `'L' 'A' channel group | sender u32 | seq u32 | pcm i16le...`,
-//! 16 kHz mono, 20 ms per packet.
+//! Packets: `'L' 'A' channel group | sender u32 | seq u32 | pcm i16le... | tag[8]`,
+//! 16 kHz mono, 20 ms per packet; tag = HMAC-SHA256(media key, everything before it)[..8].
 // shortcut: raw PCM (256 kbit/s per talker) instead of Opus; fine on a 100 Mbit LAN, switch to Opus for Wi-Fi.
 
 use anyhow::{anyhow, Result};
@@ -58,6 +58,8 @@ impl Lin {
 
 struct Peer {
     buf: VecDeque<f32>,
+    /// Last accepted sequence number: replayed or duplicated packets are dropped.
+    seq: u32,
     primed: bool,
     last: Instant,
 }
@@ -70,6 +72,7 @@ struct Routes {
 
 struct Inner {
     me: u32,
+    key: crate::net::MediaKey,
     channel: AtomicU8,
     rx: UdpSocket,
     tx: UdpSocket,
@@ -124,8 +127,13 @@ impl Inner {
         for s in &pcm {
             pkt.extend(s.to_le_bytes());
         }
+        let body = pkt.len();
         for g in talk {
+            pkt.truncate(body);
             pkt[3] = g;
+            if !self.key.seal(&mut pkt) {
+                return;
+            }
             self.tx.send_to(&pkt, (self.group_addr(g), crate::AUDIO_PORT)).ok();
         }
     }
@@ -134,11 +142,14 @@ impl Inner {
         let mut buf = [0u8; 2048];
         loop {
             let Ok(n) = self.rx.recv(&mut buf) else { continue };
-            if n < HDR || buf[0] != b'L' || buf[1] != b'A' || buf[2] != self.channel.load(Ordering::Relaxed) {
+            // unauthenticated packets never reach any per-sender state
+            let Some(pkt) = self.key.open(&buf[..n]) else { continue };
+            if pkt.len() < HDR || pkt[0] != b'L' || pkt[1] != b'A' || pkt[2] != self.channel.load(Ordering::Relaxed) {
                 continue;
             }
-            let sender = u32::from_le_bytes(buf[4..8].try_into().unwrap());
-            if sender == self.me || !self.routes.lock().unwrap().listen.contains(&buf[3]) {
+            let sender = u32::from_le_bytes(pkt[4..8].try_into().unwrap());
+            let seq = u32::from_le_bytes(pkt[8..12].try_into().unwrap());
+            if sender == self.me || !self.routes.lock().unwrap().listen.contains(&pkt[3]) {
                 continue;
             }
             let mut peers = self.peers.lock().unwrap();
@@ -148,9 +159,14 @@ impl Inner {
                     continue;
                 }
             }
-            let p = peers.entry(sender).or_insert_with(|| Peer { buf: VecDeque::new(), primed: false, last: Instant::now() });
+            let p = peers.entry(sender).or_insert_with(|| Peer { buf: VecDeque::new(), seq: seq.wrapping_sub(1), primed: false, last: Instant::now() });
+            // seq wraps: accept only packets ahead of the last one by less than half the range
+            if seq.wrapping_sub(p.seq).wrapping_sub(1) >= 1 << 31 {
+                continue;
+            }
+            p.seq = seq;
             p.last = Instant::now();
-            p.buf.extend(buf[HDR..n].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0));
+            p.buf.extend(pkt[HDR..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0));
             let over = p.buf.len().saturating_sub(MAX_BUF);
             p.buf.drain(..over);
         }
@@ -273,11 +289,13 @@ fn open(inner: &Arc<Inner>, input: bool, name: Option<&str>) -> Result<cpal::Str
 }
 
 impl Audio {
-    pub fn new(channel: u8, iface: Ipv4Addr) -> Result<Self> {
+    /// `key` authenticates every packet sent and received (shared with the video engines).
+    pub fn new(channel: u8, iface: Ipv4Addr, key: crate::net::MediaKey) -> Result<Self> {
         let rx = crate::net::mcast_socket(crate::AUDIO_PORT, iface)?;
         let tx = crate::net::mcast_socket(0, iface)?;
         let inner = Arc::new(Inner {
             me: rand::random(),
+            key,
             channel: AtomicU8::new(channel),
             rx,
             tx,

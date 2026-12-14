@@ -229,9 +229,91 @@ pub fn pick_free_channel(seen: &[Beacon], own_kid: &str, preferred: Option<u8>) 
     pref.filter(|&c| ok(c)).or_else(|| (1..=250).find(|&c| ok(c))).or(pref).unwrap_or(1)
 }
 
+/// Bytes of the truncated HMAC-SHA256 tag at the end of every audio/video multicast packet.
+pub const MEDIA_TAG: usize = 8;
+
+/// Class media key: authenticates audio/video multicast (docs/specs/stage1.md §5).
+/// Clones share one key. Without a key nothing is sent and everything received is dropped.
+#[derive(Clone, Default)]
+pub struct MediaKey(Arc<std::sync::RwLock<Option<[u8; 32]>>>);
+
+impl MediaKey {
+    /// A fresh random key (teacher, once per app run).
+    pub fn random() -> Self {
+        let k = MediaKey::default();
+        *k.0.write().unwrap() = Some(rand::random());
+        k
+    }
+
+    /// 64 lowercase hex chars, "" without a key.
+    pub fn hex(&self) -> String {
+        self.0.read().unwrap().map(|k| crate::auth::hex(&k)).unwrap_or_default()
+    }
+
+    /// Take the key from a `media_key` message; false (key unchanged) unless exactly 64 hex chars.
+    pub fn set_hex(&self, h: &str) -> bool {
+        if h.len() != 64 || !h.is_ascii() {
+            return false;
+        }
+        let mut k = [0u8; 32];
+        for (i, b) in k.iter_mut().enumerate() {
+            match u8::from_str_radix(&h[2 * i..2 * i + 2], 16) {
+                Ok(v) => *b = v,
+                Err(_) => return false,
+            }
+        }
+        *self.0.write().unwrap() = Some(k);
+        true
+    }
+
+    fn mac(&self, body: &[u8]) -> Option<hmac::Hmac<sha2::Sha256>> {
+        use hmac::Mac;
+        let k = (*self.0.read().unwrap())?;
+        let mut m = <hmac::Hmac<sha2::Sha256> as Mac>::new_from_slice(&k).expect("hmac accepts any key");
+        m.update(body);
+        Some(m)
+    }
+
+    /// Append the tag over the whole packet; false (packet unchanged) without a key.
+    pub fn seal(&self, pkt: &mut Vec<u8>) -> bool {
+        use hmac::Mac;
+        let Some(m) = self.mac(pkt) else { return false };
+        pkt.extend_from_slice(&m.finalize().into_bytes()[..MEDIA_TAG]);
+        true
+    }
+
+    /// The packet without its tag when the tag verifies (constant-time), else None.
+    pub fn open<'a>(&self, pkt: &'a [u8]) -> Option<&'a [u8]> {
+        use hmac::Mac;
+        let body = pkt.get(..pkt.len().checked_sub(MEDIA_TAG)?)?;
+        self.mac(body)?.verify_truncated_left(&pkt[body.len()..]).ok()?;
+        Some(body)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_key_seal_open() {
+        let (k, other) = (MediaKey::random(), MediaKey::random());
+        let mut p = b"LA\x01\x00payload".to_vec();
+        assert!(!MediaKey::default().seal(&mut p.clone()), "no key: nothing to send");
+        assert!(k.seal(&mut p));
+        assert_eq!(k.open(&p), Some(&b"LA\x01\x00payload"[..]));
+        assert_eq!(other.open(&p), None, "wrong key");
+        assert_eq!(MediaKey::default().open(&p), None, "no key: drop");
+        let mut bad = p.clone();
+        bad[3] ^= 1;
+        assert_eq!(k.open(&bad), None, "tampered header");
+        assert_eq!(k.open(&p[..5]), None);
+        assert_eq!(k.open(&[]), None);
+        let s = MediaKey::default();
+        assert!(!s.set_hex("zz") && !s.set_hex(&"g".repeat(64)) && !s.set_hex(&"é".repeat(32)));
+        assert!(s.set_hex(&k.hex()));
+        assert_eq!(s.open(&p).map(<[u8]>::len), Some(11));
+    }
     #[tokio::test]
     async fn frame_roundtrip_and_limits() {
         let (mut a, mut b) = tokio::io::duplex(1 << 16);

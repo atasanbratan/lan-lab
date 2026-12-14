@@ -65,6 +65,8 @@ struct Upload {
 struct Engines {
     audio: Audio,
     vtx: Arc<VideoTx>,
+    /// Authenticates class audio/video; sent to each student as `media_key`.
+    media: net::MediaKey,
 }
 
 struct St {
@@ -309,9 +311,10 @@ async fn login(app: AppHandle, user: String, password: String, course: String, t
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", CONTROL_PORT))
             .await
             .map_err(|e| tr("rs.portBusy", &[("port", &CONTROL_PORT.to_string()), ("error", &e.to_string())]))?;
-        let audio = Audio::new(channel, ip).map_err(er)?;
-        let vtx = Arc::new(VideoTx::new(channel, ip).map_err(er)?);
-        st.engines.set(Engines { audio, vtx }).ok();
+        let media = net::MediaKey::random();
+        let audio = Audio::new(channel, ip, media.clone()).map_err(er)?;
+        let vtx = Arc::new(VideoTx::new(channel, ip, media.clone()).map_err(er)?);
+        st.engines.set(Engines { audio, vtx, media }).ok();
         net::spawn_beacon(st.beacon.clone(), Default::default());
         let a = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -393,6 +396,12 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
     if !admin.is_empty() {
         tx.try_send((json!({"t": "set_admin", "password": admin}), Arc::default())).ok();
     }
+    // class audio/video key; resent on `info` because the agent may connect to its service later
+    let media_key = st.engines.get().map(|e| json!({"t": "media_key", "key": e.media.hex()}));
+    if let Some(m) = &media_key {
+        tx.try_send((m.clone(), Arc::default())).ok();
+    }
+    let key_tx = tx.clone();
     let writer = tauri::async_runtime::spawn(async move {
         while let Some((m, b)) = rx.recv().await {
             if w.write_frame(&m, &b).await.is_err() {
@@ -422,6 +431,9 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
             });
             info["ip"] = json!(peer.ip().to_string());
             app.emit("student", json!({"ev": "info", "id": id, "info": info})).ok();
+            if let Some(m) = &media_key {
+                key_tx.try_send((m.clone(), Arc::default())).ok();
+            }
         } else {
             on_student_msg(&app, &id, f);
         }

@@ -1,12 +1,14 @@
 //! Screen/camera broadcast: JPEG frames fragmented over UDP multicast.
 //!
-//! Packet: `'L' 'V' channel group | frame u32 | idx u16 | count u16 | data`.
+//! Packet: `'L' 'V' channel group | frame u32 | idx u16 | count u16 | data | tag[8]`,
+//! tag = HMAC-SHA256(media key, everything before it)[..8]; `Assembler` sees packets with the tag removed.
 //! A lost fragment drops that frame; the next full frame repairs the picture.
 // shortcut: full JPEG frames (no inter-frame deltas); ~3-6 Mbit/s at 5 fps 1280px. Upgrade to a real codec if bandwidth matters.
 
 use anyhow::Result;
+use crate::net::MediaKey;
 use std::collections::{BTreeSet, HashMap};
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,16 +18,20 @@ const HDR: usize = 12;
 const CHUNK: usize = 1200;
 /// Most packets one frame may have (~4.9 MB of JPEG); larger counts are refused on receive.
 const MAX_PARTS: usize = 4096;
+/// Senders reassembled at once; more distinct sources reset the table.
+const MAX_SOURCES: usize = 64;
 
 pub struct VideoTx {
     sock: UdpSocket,
+    key: MediaKey,
     channel: AtomicU8,
     frame: AtomicU32,
 }
 
 impl VideoTx {
-    pub fn new(channel: u8, iface: Ipv4Addr) -> Result<Self> {
-        Ok(VideoTx { sock: crate::net::mcast_socket(0, iface)?, channel: AtomicU8::new(channel), frame: AtomicU32::new(0) })
+    /// `key` authenticates every packet (shared with the audio engine).
+    pub fn new(channel: u8, iface: Ipv4Addr, key: MediaKey) -> Result<Self> {
+        Ok(VideoTx { sock: crate::net::mcast_socket(0, iface)?, key, channel: AtomicU8::new(channel), frame: AtomicU32::new(0) })
     }
 
     pub fn set_channel(&self, ch: u8) {
@@ -48,6 +54,9 @@ impl VideoTx {
             pkt.extend((i as u16).to_le_bytes());
             pkt.extend((chunks.len() as u16).to_le_bytes());
             pkt.extend(*c);
+            if !self.key.seal(&mut pkt) {
+                return;
+            }
             self.sock.send_to(&pkt, addr).ok();
             if i % 48 == 47 {
                 // pace bursts so switch/NIC buffers don't overflow
@@ -132,24 +141,30 @@ pub struct VideoRx {
 }
 
 impl VideoRx {
-    pub fn new(channel: u8, iface: Ipv4Addr, on_frame: impl Fn(u8, Vec<u8>) + Send + 'static) -> Result<Self> {
+    pub fn new(channel: u8, iface: Ipv4Addr, key: MediaKey, on_frame: impl Fn(u8, Vec<u8>) + Send + 'static) -> Result<Self> {
         let sock = Arc::new(crate::net::mcast_socket(crate::VIDEO_PORT, iface)?);
         let channel = Arc::new(AtomicU8::new(channel));
         let groups: Arc<Mutex<BTreeSet<u8>>> = Arc::default();
         let (s, c, g) = (sock.clone(), channel.clone(), groups.clone());
         std::thread::spawn(move || {
             let mut buf = vec![0u8; 4096];
-            let mut asm = Assembler::new();
+            // one assembler per source address, so two senders never clobber each other's frame
+            let mut asm: HashMap<IpAddr, Assembler> = HashMap::new();
             loop {
-                let Ok(n) = s.recv(&mut buf) else { continue };
-                if n < HDR || buf[2] != c.load(Ordering::Relaxed) {
+                let Ok((n, from)) = s.recv_from(&mut buf) else { continue };
+                // unauthenticated packets never reach any assembler state
+                let Some(pkt) = key.open(&buf[..n]) else { continue };
+                if pkt.len() < HDR || pkt[2] != c.load(Ordering::Relaxed) {
                     continue;
                 }
-                let group = buf[3];
+                let group = pkt[3];
                 if !g.lock().unwrap().contains(&group) {
                     continue;
                 }
-                if let Some(jpeg) = asm.push(&buf[..n]) {
+                if !asm.contains_key(&from.ip()) && asm.len() >= MAX_SOURCES {
+                    asm.clear();
+                }
+                if let Some(jpeg) = asm.entry(from.ip()).or_default().push(pkt) {
                     on_frame(group, jpeg);
                 }
             }
