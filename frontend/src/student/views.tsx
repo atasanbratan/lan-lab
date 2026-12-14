@@ -4,6 +4,7 @@ import { convertFileSrc, invoke, isVideo, labUrl, listen } from "../shared/tauri
 import { fmtTime, loadPeaks, MediaPlayer, toast, useInterval, Vu, Waveform } from "../shared/ui";
 import { abs, Msg, pathOf, S, set, toTeacher } from "./state";
 import { ExamView } from "./ExamView";
+import { t } from "../shared/i18n";
 
 export function Views() {
   const v = S.use((s) => s.view);
@@ -19,7 +20,7 @@ export function Views() {
       case "study": return <StudyView v={v} />;
       case "oral": return <OralView v={v} />;
       case "exam": return <ExamView key={v.seq} v={v} />;
-      default: return <div className="s-empty">Waiting for the teacher…</div>;
+      default: return <div className="s-empty">{t("sp.waiting")}</div>;
     }
   })();
   return (
@@ -44,8 +45,8 @@ function ScreenView({ v }: { v: Msg }) {
   }, [v.g]);
   return (
     <div className="s-screen">
-      {!v.full && <Title>{v.title ?? "Teacher's screen"}</Title>}
-      <div className="img">{ts ? <img alt="" src={labUrl(`frame/${v.g}?${ts}`)} /> : <span>Waiting for the picture…</span>}</div>
+      {!v.full && <Title>{v.title ?? t("hub.teacherScreen")}</Title>}
+      <div className="img">{ts ? <img alt="" src={labUrl(`frame/${v.g}?${ts}`)} /> : <span>{t("sv.waitPic")}</span>}</div>
     </div>
   );
 }
@@ -54,7 +55,7 @@ function LockView({ v }: { v: Msg }) {
   return (
     <div className="s-lock">
       {v.image ? <img alt="" src={abs(v.image)} /> : <Lock size={64} strokeWidth={1.4} />}
-      <div className="text">{v.text || "Eyes on the teacher, please."}</div>
+      <div className="text">{v.text || t("tb.lockText")}</div>
     </div>
   );
 }
@@ -86,7 +87,7 @@ function MediaView({ v }: { v: Msg }) {
   const video = v.video ?? isVideo(v.url);
   return (
     <div className="s-media">
-      {!v.full && <Title right={v.allowOriginal && <label className="check small"><input type="checkbox" checked={original} onChange={(e) => setOriginal(e.target.checked)} />Hear original quietly</label>}>{v.title}</Title>}
+      {!v.full && <Title right={v.allowOriginal && <label className="check small"><input type="checkbox" checked={original} onChange={(e) => setOriginal(e.target.checked)} />{t("sv.original")}</label>}>{v.title}</Title>}
       {v.banner && <div className="s-banner">{v.banner}</div>}
       <div className="s-video">
         <video ref={(e) => { el.current = e; if (e) e.muted = !!v.muted; }} src={abs(v.url)} autoPlay={v.autoplay} controls={!v.lock && !v.full} style={{ display: video ? undefined : "none" }} />
@@ -147,29 +148,29 @@ function PracticeView({ v, compare }: { v: Msg; compare: boolean }) {
   };
   return (
     <div className="s-practice">
-      <Title>{compare ? "Voice compare" : v.sound ? "Sound practice" : "Repeat practice"} — {v.name}</Title>
+      <Title>{compare ? t("tool.compare") : v.sound ? t("tool.soundPractice") : t("tool.repeat")} — {v.name}</Title>
       <div className="wave">
         <Waveform tracks={[...(orig ? [{ peaks: orig.peaks, color: "#3b82f6" }] : []), ...(own && compare ? [{ peaks: own.peaks, color: "#f59e0b" }] : [])]} pos={pos} duration={orig?.duration ?? 0} onSeek={seek} />
       </div>
       <MediaPlayer src={url} height={isVideo(v.name ?? "") ? 300 : 90} loopAB={ab} apiRef={(e) => { el.current = e; if (e) e.ontimeupdate = () => setPos(e.currentTime); }}
-        extra={<button title="A-B repeat" className={ab || a != null ? "lit" : ""} onClick={abBtn}><Repeat size={14} /></button>} />
+        extra={<button title={t("sv.ab")} className={ab || a != null ? "lit" : ""} onClick={abBtn}><Repeat size={14} /></button>} />
       <div className="row wrap">
-        <span className="small muted"><Bookmark size={12} /> Bookmarks (click to set / jump, right-click to clear):</span>
-        {tags.map((t, i) => <button key={i} className={"btn sm" + (t == null ? " ghost" : "")} title={t == null ? "Set here" : fmtTime(t)} onClick={() => tag(i, false)} onContextMenu={(e) => (e.preventDefault(), tag(i, true))}>{i + 1}</button>)}
+        <span className="small muted"><Bookmark size={12} /> {t("sv.bookmarks")}</span>
+        {tags.map((tg, i) => <button key={i} className={"btn sm" + (tg == null ? " ghost" : "")} title={tg == null ? t("sv.setHere") : fmtTime(tg)} onClick={() => tag(i, false)} onContextMenu={(e) => (e.preventDefault(), tag(i, true))}>{i + 1}</button>)}
         {ab && <span className="chip">A-B {fmtTime(ab[0])}–{fmtTime(ab[1])}</span>}
-        {a != null && <span className="chip">A set — press A-B again for B</span>}
+        {a != null && <span className="chip">{t("sv.aSet")}</span>}
       </div>
       <div className="s-card col">
         <div className="row">
-          {r.rec ? <button className="btn danger" onClick={r.stop}><Square size={14} />Stop recording</button>
-            : <button className="btn" onClick={() => { r.start(compare ? "compare" : "practice"); if (v.sound && el.current) el.current.play(); }}><Circle size={14} fill="currentColor" />Record my voice</button>}
-          {r.path && <button className="btn ghost" onClick={() => mine.current?.play()}><Play size={14} />Play my recording</button>}
-          {r.path && compare && <button className="btn ghost" onClick={() => { seek(0); el.current?.play(); mine.current && ((mine.current.currentTime = 0), mine.current.play()); }}>Play both</button>}
-          {r.path && <button className="btn ghost" onClick={() => invoke("upload", { path: r.path, kind: "Practice", meta: { name: v.name } }).then(() => toast("Sent to the teacher"), (e) => toast(String(e), true))}><Send size={14} />Send to teacher</button>}
+          {r.rec ? <button className="btn danger" onClick={r.stop}><Square size={14} />{t("sv.stopRec")}</button>
+            : <button className="btn" onClick={() => { r.start(compare ? "compare" : "practice"); if (v.sound && el.current) el.current.play(); }}><Circle size={14} fill="currentColor" />{t("sv.recMine")}</button>}
+          {r.path && <button className="btn ghost" onClick={() => mine.current?.play()}><Play size={14} />{t("sv.playMine")}</button>}
+          {r.path && compare && <button className="btn ghost" onClick={() => { seek(0); el.current?.play(); mine.current && ((mine.current.currentTime = 0), mine.current.play()); }}>{t("sv.playBoth")}</button>}
+          {r.path && <button className="btn ghost" onClick={() => invoke("upload", { path: r.path, kind: "Practice", meta: { name: v.name } }).then(() => toast(t("sp.sent")), (e) => toast(String(e), true))}><Send size={14} />{t("sv.sendTeacher")}</button>}
         </div>
         {r.rec && <Vu level={r.level} />}
         {r.path && <audio ref={mine} src={convertFileSrc(r.path)} />}
-        {compare && <div className="small muted">Blue: original · Orange: your recording</div>}
+        {compare && <div className="small muted">{t("sv.colors")}</div>}
       </div>
     </div>
   );
@@ -188,16 +189,16 @@ function TopicView({ v }: { v: Msg }) {
   useEffect(() => { end.current?.scrollIntoView(); }, [log]);
   return (
     <div className="s-topic">
-      <Title>Topic {v.n}</Title>
+      <Title>{t("tp.topicN", { n: v.n })}</Title>
       <div className="s-card"><b style={{ whiteSpace: "pre-wrap" }}>{v.title}</b></div>
       {v.files?.length > 0 && <Files items={v.files} />}
-      {v.voice && <div className="small muted">Your group can also talk by voice.</div>}
+      {v.voice && <div className="small muted">{t("sv.voice")}</div>}
       <div className="list grow" style={{ padding: 10 }}>
         {log.map((l, i) => <div key={i} style={{ padding: "3px 0" }}><b>{l.who}:</b> {l.text}</div>)}
         <div ref={end} />
       </div>
       <form className="row" onSubmit={(e) => { e.preventDefault(); if (text.trim()) toTeacher({ t: "topic_msg", text: text.trim() }); setText(""); }}>
-        <input className="input grow" value={text} maxLength={v.maxChars ?? 1000} onChange={(e) => setText(e.target.value)} placeholder="Write to your group…" />
+        <input className="input grow" value={text} maxLength={v.maxChars ?? 1000} onChange={(e) => setText(e.target.value)} placeholder={t("sv.writeGroup")} />
         <button className="btn"><Send size={14} /></button>
       </form>
     </div>
@@ -208,16 +209,16 @@ function TopicView({ v }: { v: Msg }) {
 function Files({ items }: { items: { name: string; url: string }[] }) {
   const [play, setPlay] = useState<{ name: string; url: string } | null>(null);
   const save = (x: { name: string; url: string }, open: boolean) =>
-    invoke<string>("download", { path: pathOf(x.url), name: x.name }).then((p) => (open ? invoke("open_path", { path: p }) : toast("Saved to your study folder")), (e) => toast(String(e), true));
+    invoke<string>("download", { path: pathOf(x.url), name: x.name }).then((p) => (open ? invoke("open_path", { path: p }) : toast(t("sv.savedStudy"))), (e) => toast(String(e), true));
   return (
     <div className="col">
       <div className="list">
         {items.map((x) => (
           <div key={x.url} className="item">
             <FileText size={14} /><span className="ellipsis grow">{x.name}</span>
-            {/\.(mp4|webm|m4v|mov|mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(x.name) ? <button className="btn sm ghost" onClick={() => setPlay(x)}><Play size={12} />Play</button>
-              : <button className="btn sm ghost" onClick={() => save(x, true)}>Open</button>}
-            <button className="btn sm ghost" title="Save to study folder" onClick={() => save(x, false)}><Download size={12} /></button>
+            {/\.(mp4|webm|m4v|mov|mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(x.name) ? <button className="btn sm ghost" onClick={() => setPlay(x)}><Play size={12} />{t("ui.play")}</button>
+              : <button className="btn sm ghost" onClick={() => save(x, true)}>{t("dl.open")}</button>}
+            <button className="btn sm ghost" title={t("sv.saveStudy")} onClick={() => save(x, false)}><Download size={12} /></button>
           </div>
         ))}
       </div>
@@ -237,16 +238,16 @@ function StudyView({ v }: { v: Msg }) {
   }, []);
   return (
     <div className="s-study">
-      <Title right={v.own && <button className="btn sm ghost" onClick={() => set({ view: { v: "none" } })}>Close</button>}>Self-learning</Title>
-      {v.items?.length > 0 && <><b>From your teacher</b><Files items={v.items} /></>}
-      <b>My study folder</b>
+      <Title right={v.own && <button className="btn sm ghost" onClick={() => set({ view: { v: "none" } })}>{t("common.close")}</button>}>{t("tool.study")}</Title>
+      {v.items?.length > 0 && <><b>{t("sv.fromTeacher")}</b><Files items={v.items} /></>}
+      <b>{t("sv.myFolder")}</b>
       <div className="list" style={{ maxHeight: 220 }}>
         {own.map((x) => (
           <div key={x.path} className="item"><FileText size={14} /><span className="ellipsis grow">{x.name}</span>
-            {/\.(mp4|webm|m4v|mov|mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(x.name) && <button className="btn sm ghost" onClick={() => setPlay(x.path)}>Play</button>}
-            <button className="btn sm ghost" onClick={() => invoke("open_path", { path: x.path })}>Open</button></div>
+            {/\.(mp4|webm|m4v|mov|mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(x.name) && <button className="btn sm ghost" onClick={() => setPlay(x.path)}>{t("ui.play")}</button>}
+            <button className="btn sm ghost" onClick={() => invoke("open_path", { path: x.path })}>{t("dl.open")}</button></div>
         ))}
-        {!own.length && <div className="item muted">Nothing saved yet.</div>}
+        {!own.length && <div className="item muted">{t("sv.nothing")}</div>}
       </div>
       {play && <MediaPlayer key={play} src={convertFileSrc(play)} height={isVideo(play) ? 260 : 90} autoPlay />}
     </div>
@@ -290,17 +291,17 @@ function OralView({ v }: { v: Msg }) {
   }, [ev]);
   return (
     <div className="s-oral">
-      <Title>{v.test ? "Microphone test" : "Oral exam"}</Title>
+      <Title>{v.test ? t("sv.micTest") : t("tool.oralExam")}</Title>
       <div className="s-card col"><div style={{ whiteSpace: "pre-wrap" }}>{v.tip}</div>{v.sentence && <b style={{ fontSize: 18 }}>{v.sentence}</b>}</div>
-      {r.rec && <div className="s-card col"><div className="row"><Circle size={14} color="#ef4444" fill="#ef4444" /><b>Recording…</b>{left != null && <span className="time">{fmtTime(Math.max(0, left))}</span>}</div><Vu level={r.level} /></div>}
+      {r.rec && <div className="s-card col"><div className="row"><Circle size={14} color="#ef4444" fill="#ef4444" /><b>{t("sv.recording")}</b>{left != null && <span className="time">{fmtTime(Math.max(0, left))}</span>}</div><Vu level={r.level} /></div>}
       {v.test ? (
         <div className="row">
-          {r.rec ? <button className="btn danger" onClick={finish}><Square size={14} />Stop</button> : <button className="btn" onClick={() => r.start("mic-test")}><Circle size={14} />Record</button>}
+          {r.rec ? <button className="btn danger" onClick={finish}><Square size={14} />{t("common.stop")}</button> : <button className="btn" onClick={() => r.start("mic-test")}><Circle size={14} />{t("rp.record")}</button>}
           {r.path && !r.rec && <audio controls src={convertFileSrc(r.path)} />}
         </div>
-      ) : sent ? <div className="s-card">✓ Your answer has been handed in.</div>
-        : r.rec ? <button className="btn" onClick={finish}><Send size={14} />Hand in now</button> : <div className="muted">Listen…</div>}
-      {v.test && <button className="btn ghost" onClick={() => set({ view: { v: "none" } })}>Done</button>}
+      ) : sent ? <div className="s-card">{t("sv.handedIn")}</div>
+        : r.rec ? <button className="btn" onClick={finish}><Send size={14} />{t("sv.handIn")}</button> : <div className="muted">{t("sv.listen")}</div>}
+      {v.test && <button className="btn ghost" onClick={() => set({ view: { v: "none" } })}>{t("sv.done")}</button>}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { Component, ReactNode, useEffect, useRef, useState } from "react";
 import { FastForward, Film, Pause, Play, Rewind, Square, Volume2, VolumeX, X } from "lucide-react";
 import { createStore } from "./store";
+import { t } from "./i18n";
 
 // ---------- dialog ----------
 
@@ -16,7 +17,7 @@ export function Dialog(p: { title: ReactNode; icon?: ReactNode; onClose: () => v
         <header>
           {p.icon}
           <span>{p.title}</span>
-          <button className="x" onClick={p.onClose} aria-label="Close"><X size={16} /></button>
+          <button className="x" onClick={p.onClose} aria-label={t("common.close")}><X size={16} /></button>
         </header>
         <div className="body" style={{ flex: p.height ? 1 : undefined }}>{p.children}</div>
         {p.footer && <footer>{p.footer}</footer>}
@@ -40,9 +41,9 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: u
     if (this.state.error == null) return this.props.children;
     return (
       <div style={{ padding: 24, font: "14px system-ui" }} role="alert">
-        <p><b>Something went wrong.</b></p>
+        <p><b>{t("ui.crashed")}</b></p>
         <p className="muted small">{String(this.state.error)}</p>
-        <button className="btn" onClick={() => window.location.reload()}>Reload</button>
+        <button className="btn" onClick={() => window.location.reload()}>{t("ui.reload")}</button>
       </div>
     );
   }
@@ -84,7 +85,7 @@ export function Prompts() {
   };
   return (
     <Dialog title={ask.title} onClose={() => done(null)} width={420}
-      footer={<><button className="btn ghost" onClick={() => done(null)}>Cancel</button><button className="btn" onClick={() => done(v)}>OK</button></>}>
+      footer={<><button className="btn ghost" onClick={() => done(null)}>{t("common.cancel")}</button><button className="btn" onClick={() => done(v)}>{t("common.ok")}</button></>}>
       {ask.label && <div className="muted">{ask.label}</div>}
       {!ask.confirmOnly && (ask.multiline
         ? <textarea className="input" rows={5} autoFocus value={v} onChange={(e) => setV(e.target.value)} />
@@ -112,10 +113,10 @@ export function fmtTime(s: number): string {
 }
 
 export function fmtBytes(n: number): string {
-  if (n < 1024) return n + " B";
-  if (n < 1 << 20) return (n / 1024).toFixed(0) + " KB";
-  if (n < 1 << 30) return (n / (1 << 20)).toFixed(1) + " MB";
-  return (n / (1 << 30)).toFixed(2) + " GB";
+  if (n < 1024) return t("unit.bytes", { n });
+  if (n < 1 << 20) return t("unit.kb", { n: (n / 1024).toFixed(0) });
+  if (n < 1 << 30) return t("unit.mb", { n: (n / (1 << 20)).toFixed(1) });
+  return t("unit.gb", { n: (n / (1 << 30)).toFixed(2) });
 }
 
 export function Vu({ level }: { level: number }) {
@@ -132,7 +133,7 @@ export function MediaPlayer(p: {
   apiRef?: (el: HTMLVideoElement | null) => void; muted?: boolean; extra?: ReactNode; autoPlay?: boolean; loopAB?: [number, number] | null;
 }) {
   const v = useRef<HTMLVideoElement | null>(null);
-  const [t, setT] = useState({ pos: 0, dur: 0, playing: false, muted: !!p.muted, vol: 1 });
+  const [tm, setT] = useState({ pos: 0, dur: 0, playing: false, muted: !!p.muted, vol: 1 });
   const report = () => {
     const e = v.current;
     if (!e) return;
@@ -153,21 +154,21 @@ export function MediaPlayer(p: {
               const ab = p.loopAB;
               if (ab && v.current && v.current.currentTime >= ab[1]) v.current.currentTime = ab[0];
             }} onPlay={report} onPause={report} onVolumeChange={report} onLoadedMetadata={report} onSeeked={report} />
-          : <div className="empty"><Film size={42} strokeWidth={1.2} /><span>No media file</span></div>}
+          : <div className="empty"><Film size={42} strokeWidth={1.2} /><span>{t("ui.noMedia")}</span></div>}
       </div>
-      <input className="seek" type="range" min={0} max={t.dur || 0} step={0.1} value={t.pos} disabled={!p.src}
-        onChange={(x) => { if (v.current) v.current.currentTime = +x.target.value; }} aria-label="Seek" />
+      <input className="seek" type="range" min={0} max={tm.dur || 0} step={0.1} value={tm.pos} disabled={!p.src}
+        onChange={(x) => { if (v.current) v.current.currentTime = +x.target.value; }} aria-label={t("ui.seek")} />
       <div className="bar">
-        <span className="time">{fmtTime(t.pos)} / {fmtTime(t.dur)}</span>
+        <span className="time">{fmtTime(tm.pos)} / {fmtTime(tm.dur)}</span>
         <span className="spacer" />
-        <button title="Stop" disabled={!p.src} onClick={() => { e().pause(); e().currentTime = 0; }}><Square size={13} /></button>
-        <button title="Back 10 s" disabled={!p.src} onClick={() => (e().currentTime -= 10)}><Rewind size={14} /></button>
-        <button title={t.playing ? "Pause" : "Play"} disabled={!p.src} onClick={() => (e().paused ? e().play() : e().pause())}>{t.playing ? <Pause size={14} /> : <Play size={14} />}</button>
-        <button title="Forward 10 s" disabled={!p.src} onClick={() => (e().currentTime += 10)}><FastForward size={14} /></button>
+        <button title={t("common.stop")} disabled={!p.src} onClick={() => { e().pause(); e().currentTime = 0; }}><Square size={13} /></button>
+        <button title={t("ui.back10")} disabled={!p.src} onClick={() => (e().currentTime -= 10)}><Rewind size={14} /></button>
+        <button title={tm.playing ? t("ui.pause") : t("ui.play")} disabled={!p.src} onClick={() => (e().paused ? e().play() : e().pause())}>{tm.playing ? <Pause size={14} /> : <Play size={14} />}</button>
+        <button title={t("ui.fwd10")} disabled={!p.src} onClick={() => (e().currentTime += 10)}><FastForward size={14} /></button>
         {p.extra}
         <span className="spacer" />
-        <button title={t.muted ? "Unmute" : "Mute"} className={t.muted ? "lit" : ""} disabled={!p.src} onClick={() => (e().muted = !e().muted)}>{t.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}</button>
-        <input type="range" min={0} max={1} step={0.05} value={t.vol} style={{ width: 80 }} onChange={(x) => { if (v.current) v.current.volume = +x.target.value; }} aria-label="Volume" />
+        <button title={tm.muted ? t("ui.unmute") : t("ui.mute")} className={tm.muted ? "lit" : ""} disabled={!p.src} onClick={() => (e().muted = !e().muted)}>{tm.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}</button>
+        <input type="range" min={0} max={1} step={0.05} value={tm.vol} style={{ width: 80 }} onChange={(x) => { if (v.current) v.current.volume = +x.target.value; }} aria-label={t("ui.volume")} />
       </div>
     </div>
   );

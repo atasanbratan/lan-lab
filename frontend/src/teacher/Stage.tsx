@@ -4,6 +4,7 @@ import { invoke, labUrl, pickFile, pickSave } from "../shared/tauri";
 import { confirm, prompt, toast, toastErr, useInterval } from "../shared/ui";
 import { displayName, openDialog, patchStudent, S, saveCfg, send, set, setVoice, st, Student, talkingIds, targets } from "./state";
 import { lockInput, lockScreen } from "./Toolbar";
+import { t } from "../shared/i18n";
 
 type Ctx = { x: number; y: number; id?: string };
 
@@ -26,11 +27,11 @@ function Badges({ s, talking }: { s: Student; talking: boolean }) {
     <>
       {tag && <span className="tag">{tag}</span>}
       <span className="badges">
-        {s.hand && <span className="badge hand" title="Asking for help"><Hand size={12} /></span>}
-        {talking && <span className="badge talk" title="Speaking"><Mic size={12} /></span>}
-        {s.locked && <span className="badge lock" title="Locked"><Lock size={11} /></span>}
-        {s.score != null && <span className="badge score" title="Score">{s.score}</span>}
-        {s.wayland && <span className="badge" title={"Wayland session: screen view, broadcast and locking don't work.\nOn this computer, log out and pick 'Ubuntu on Xorg' at the login screen."}><TriangleAlert size={11} /></span>}
+        {s.hand && <span className="badge hand" title={t("st.hand")}><Hand size={12} /></span>}
+        {talking && <span className="badge talk" title={t("st.speaking")}><Mic size={12} /></span>}
+        {s.locked && <span className="badge lock" title={t("st.locked")}><Lock size={11} /></span>}
+        {s.score != null && <span className="badge score" title={t("st.score")}>{s.score}</span>}
+        {s.wayland && <span className="badge" title={t("st.wayland")}><TriangleAlert size={11} /></span>}
       </span>
     </>
   );
@@ -109,7 +110,7 @@ function Icons({ onCtx }: { onCtx: (c: Ctx) => void }) {
 
   const rename = async (s: Student) => {
     if (st().cfg!.settings.allowRename === false) return;
-    const n = await prompt("Nickname", { label: `Display name for ${s.info.host}`, value: displayName(s) });
+    const n = await prompt(t("st.nick"), { label: t("st.nickFor", { host: s.info.host }), value: displayName(s) });
     if (n == null) return;
     const lay = { ...st().cfg!.layout, [s.id]: { ...st().cfg!.layout[s.id], nick: n.trim() || undefined } };
     saveCfg({ layout: lay });
@@ -120,7 +121,7 @@ function Icons({ onCtx }: { onCtx: (c: Ctx) => void }) {
   return (
     <div className="canvas" ref={canvas} style={{ width: maxX, height: maxY }} onMouseDown={(e) => down(e)}>
       {order.length === 0 && (
-        <div className="hint"><div><b>Waiting for students…</b>Install LanLab Student on each PC, then connect them once with<br /><b>Add computers</b> in the status bar. Students appear here automatically.</div></div>
+        <div className="hint"><div><b>{t("st.waiting")}</b>{t("st.waitHint1")}<br /><b>{t("app.addComputers")}</b> {t("st.waitHint2")}</div></div>
       )}
       {order.map((id) => {
         const s = students[id];
@@ -153,7 +154,7 @@ function ListView({ onCtx }: { onCtx: (c: Ctx) => void }) {
   return (
     <div className="stage-list">
       <table className="grid">
-        <thead><tr><th>Name</th><th>Computer</th><th>User</th><th>IP</th><th>Status</th><th>Group</th><th>Score</th><th>OS</th></tr></thead>
+        <thead><tr><th>{t("st.name")}</th><th>{t("st.computer")}</th><th>{t("st.user")}</th><th>IP</th><th>{t("st.status")}</th><th>{t("st.group")}</th><th>{t("st.score")}</th><th>{t("st.os")}</th></tr></thead>
         <tbody>
           {order.map((id) => {
             const s = students[id];
@@ -162,7 +163,7 @@ function ListView({ onCtx }: { onCtx: (c: Ctx) => void }) {
                 onMouseDown={(e) => set({ sel: e.ctrlKey ? (sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]) : [id] })}
                 onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onCtx({ x: e.clientX, y: e.clientY, id }); }}>
                 <td>{displayName(s)}</td><td>{s.info.host}</td><td>{s.info.user}</td><td>{s.info.ip}</td>
-                <td>{s.online ? (s.offline ? "Logged out" : s.hand ? "✋ Help" : "Online") : "Offline"}</td>
+                <td>{s.online ? (s.offline ? t("st.loggedOut") : s.hand ? t("st.help") : t("app.online")) : t("st.offline")}</td>
                 <td>{tags[id] ?? ""}</td><td>{s.score ?? ""}</td><td className="muted">{s.info.os}</td>
               </tr>
             );
@@ -198,12 +199,12 @@ export function Thumbs({ wall }: { wall?: boolean }) {
         const s = students[id];
         return (
           <div key={id} className={"thumb" + (sel.includes(id) ? " sel" : "")} onMouseDown={() => set({ sel: [id] })} onDoubleClick={() => set({ control: id })}>
-            <div className="img" style={{ backgroundImage: s.thumbAt ? `url(${labUrl(`thumb/${id}?${s.thumbAt}`)})` : undefined }}>{!s.thumbAt && "Waiting for screen…"}</div>
+            <div className="img" style={{ backgroundImage: s.thumbAt ? `url(${labUrl(`thumb/${id}?${s.thumbAt}`)})` : undefined }}>{!s.thumbAt && t("st.waitScreen")}</div>
             <div className="cap">{s.hand && <Hand size={12} color="#fb923c" />}{s.locked && <Lock size={12} color="#f87171" />}<span className="ellipsis">{displayName(s)}</span><span className="spacer" /><span className="muted">{s.info.ip}</span></div>
           </div>
         );
       })}
-      {!shown.length && <div className="muted" style={{ color: "#8b93a3" }}>No online students to show.</div>}
+      {!shown.length && <div className="muted" style={{ color: "#8b93a3" }}>{t("st.noOnline")}</div>}
     </div>
   );
 }
@@ -219,33 +220,33 @@ function ContextMenu({ at, onClose }: { at: Ctx; onClose: () => void }) {
   const one = at.id;
   const items: ([string, () => void] | "-")[] = [
     ...(one ? ([
-      ["View submitted files", () => openDialog("submitted")],
-      ["Student demo (show their screen)", () => openDialog("studentDemo", { id: one })],
-      ["Intercom (talk with student)", () => setVoice({ kind: "intercom", id: one, listenIn: !!st().cfg!.settings.listenIn })],
-      ["Remote control", () => set({ control: one })],
-      ["Send message", () => openDialog("chat", { ids: targets(true) })],
-      ["Transfer files", () => openDialog("transfer")],
+      [t("tool.submitted"), () => openDialog("submitted")],
+      [t("st.ctxDemo"), () => openDialog("studentDemo", { id: one })],
+      [t("st.ctxIntercom"), () => setVoice({ kind: "intercom", id: one, listenIn: !!st().cfg!.settings.listenIn })],
+      [t("st.ctxRemote"), () => set({ control: one })],
+      [t("tool.sendMsg"), () => openDialog("chat", { ids: targets(true) })],
+      [t("st.ctxTransfer"), () => openDialog("transfer")],
       "-",
-      ["Lock screen", () => lockScreen(true)],
-      ["Unlock screen", () => lockScreen(false)],
-      ["Lock keyboard and mouse", () => lockInput(true)],
-      ["Unlock keyboard and mouse", () => lockInput(false)],
-      ["Student details", () => openDialog("studentInfo", { id: one })],
+      [t("tool.lockScreen"), () => lockScreen(true)],
+      [t("tool.unlockScreen"), () => lockScreen(false)],
+      [t("tool.lockInput"), () => lockInput(true)],
+      [t("tool.unlockInput"), () => lockInput(false)],
+      [t("st.ctxDetails"), () => openDialog("studentInfo", { id: one })],
       "-",
     ] as [string, () => void][]) : []),
-    ["Select all", () => set({ sel: st().order.filter((id) => st().students[id].online) })],
-    ["Clear offline students", clearOffline],
-    ["Clear raised hands", () => Object.values(st().students).forEach((s) => s.hand && patchStudent(s.id, { hand: false }))],
-    ["Synchronize system time", () => send("all", { t: "time", ms: Date.now() })],
+    [t("st.selAll"), () => set({ sel: st().order.filter((id) => st().students[id].online) })],
+    [t("st.clearOffline"), clearOffline],
+    [t("st.clearHands"), () => Object.values(st().students).forEach((s) => s.hand && patchStudent(s.id, { hand: false }))],
+    [t("st.syncTime"), () => send("all", { t: "time", ms: Date.now() })],
     "-",
-    ["Arrange by name", () => arrange("name")],
-    ["Arrange by status", () => arrange("status")],
-    ["Align icons", () => arrange("align")],
-    [st().cfg!.lockIcons ? "Unlock icon positions" : "Lock icon positions", () => saveCfg({ lockIcons: !st().cfg!.lockIcons })],
+    [t("st.byName"), () => arrange("name")],
+    [t("st.byStatus"), () => arrange("status")],
+    [t("st.align"), () => arrange("align")],
+    [st().cfg!.lockIcons ? t("st.unlockIcons") : t("st.lockIcons"), () => saveCfg({ lockIcons: !st().cfg!.lockIcons })],
     "-",
-    ["Save class model…", saveModel],
-    ["Load class model…", loadModel],
-    ["Reset class model", resetModel],
+    [t("st.saveModel"), saveModel],
+    [t("st.loadModel"), loadModel],
+    [t("st.resetModel"), resetModel],
   ];
   return (
     <div className="menu" style={{ left: Math.min(at.x, innerWidth - 240), top: Math.min(at.y, innerHeight - items.length * 31 - 20), maxHeight: "90vh", overflow: "auto" }}>
@@ -277,27 +278,27 @@ function arrange(how: "name" | "status" | "align") {
 }
 
 async function saveModel() {
-  const p = await pickSave("classroom.lanlab-class.json", [{ name: "Class model", extensions: ["json"] }]);
+  const p = await pickSave("classroom.lanlab-class.json", [{ name: t("st.modelFilter"), extensions: ["json"] }]);
   if (!p) return;
   const s = st();
   const model = { layout: s.cfg!.layout, students: Object.fromEntries(s.order.map((id) => [id, { host: s.students[id].info.host, sid: s.students[id].sid, login: s.students[id].login }])) };
-  await invoke("write_text", { path: p, text: JSON.stringify(model, null, 2) }).then(() => toast("Class model saved"), toastErr);
+  await invoke("write_text", { path: p, text: JSON.stringify(model, null, 2) }).then(() => toast(t("st.modelSaved")), toastErr);
 }
 
 async function loadModel() {
-  const p = await pickFile([{ name: "Class model", extensions: ["json"] }]);
+  const p = await pickFile([{ name: t("st.modelFilter"), extensions: ["json"] }]);
   if (!p) return;
   try {
     const m = JSON.parse(await invoke<string>("read_text", { path: p }));
     await saveCfg({ layout: { ...st().cfg!.layout, ...m.layout } });
     Object.entries(m.students ?? {}).forEach(([id, x]: [string, any]) => patchStudent(id, { sid: x.sid, login: x.login }));
-    toast("Class model loaded");
+    toast(t("st.modelLoaded"));
   } catch (e) {
     toastErr(e);
   }
 }
 
 async function resetModel() {
-  if (!(await confirm("Reset class model", "Clear student numbers, logins and scores shown in the student area?"))) return;
+  if (!(await confirm(t("st.resetModel"), t("st.resetQ")))) return;
   Object.keys(st().students).forEach((id) => patchStudent(id, { sid: undefined, login: undefined, score: undefined }));
 }

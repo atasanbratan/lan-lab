@@ -5,32 +5,33 @@ import { Dialog, MediaPlayer, RecordingPlayer, toast, toastErr } from "../../sha
 import { closeDialog, displayName, lanUrl, onlineIds, S, send, setVoice, share, st, targets } from "../state";
 import { onStudentMsg } from "../hub";
 import { chooseMedia, MediaFile, studentSrc, teacherSrc, useMediaSync } from "../panels/media";
+import { t } from "../../shared/i18n";
 
-const MODES = {
-  store: { title: "Store voice", text: "Copies audio into the students' practice library so they can practise later on their own." },
-  repeat: { title: "Repeat practice", text: "Students practise with the clip on their own: A-B repeat, bookmarks, waveform, and recording themselves." },
-  sound: { title: "Sound practice", text: "Students listen sentence by sentence and record themselves imitating the speaker." },
-  compare: { title: "Voice compare", text: "Students record themselves and compare their waveform with the original." },
-};
+const MODES = () => ({
+  store: { title: t("tool.storeVoice"), text: t("ot.storeText") },
+  repeat: { title: t("tool.repeat"), text: t("ot.repeatText") },
+  sound: { title: t("tool.soundPractice"), text: t("ot.soundText") },
+  compare: { title: t("tool.compare"), text: t("ot.compareText") },
+});
 
 /** Oral training ▾ — all four modes share one dialog. */
-export function OralTrainingDialog({ mode }: { mode: keyof typeof MODES }) {
+export function OralTrainingDialog({ mode }: { mode: keyof ReturnType<typeof MODES> }) {
   const [file, setFile] = useState<MediaFile | null>(null);
   const [live, setLive] = useState(false);
   const [monitor, setMonitor] = useState<string | null>(null);
   const voice = S.use((s) => s.voice);
-  const m = MODES[mode];
+  const m = MODES()[mode];
   const useLast = async () => {
     const p = st().lastRecording;
-    if (!p) return toast("Nothing recorded yet — use Record in the audio dock", true);
+    if (!p) return toast(t("ot.nothingRec"), true);
     setFile({ name: baseName(p), path: p, url: await share(p) });
   };
   const start = () => {
-    if (!file) return toast("Choose an audio or video file first", true);
+    if (!file) return toast(t("ot.chooseFile"), true);
     const ids = targets();
     if (mode === "store") {
       send(ids, { t: "study_add", url: studentSrc(file), name: file.name });
-      toast(`Stored “${file.name}” on ${ids.length} computers`);
+      toast(t("ot.stored", { name: file.name, count: ids.length }));
       return closeDialog();
     }
     send(ids, { t: "view", v: mode === "compare" ? "compare" : "repeat", url: studentSrc(file), name: file.name, sound: mode === "sound" });
@@ -46,7 +47,7 @@ export function OralTrainingDialog({ mode }: { mode: keyof typeof MODES }) {
     if (monitor || !id) {
       setMonitor(null);
       setVoice({ kind: "none" });
-      if (!id && !monitor) toast("Select a student to listen to", true);
+      if (!id && !monitor) toast(t("ot.selListen"), true);
       return;
     }
     setMonitor(id);
@@ -55,16 +56,16 @@ export function OralTrainingDialog({ mode }: { mode: keyof typeof MODES }) {
   return (
     <Dialog title={m.title} onClose={() => { if (live) stop(); closeDialog(); }} width={560}
       footer={<>
-        {live && <button className={"btn" + (monitor ? " on" : " ghost")} onClick={listen}><Ear size={14} />{monitor ? `Listening to ${displayName(st().students[monitor])}` : "Listen to selected student"}</button>}
+        {live && <button className={"btn" + (monitor ? " on" : " ghost")} onClick={listen}><Ear size={14} />{monitor ? t("ot.listening", { who: displayName(st().students[monitor]) }) : t("ot.listenSel")}</button>}
         <span className="spacer" />
-        {live ? <button className="btn danger" onClick={stop}><Square size={14} />End practice</button>
-          : <button className="btn" onClick={start}><Play size={14} />{mode === "store" ? "Store" : "Start"} for {st().sel.length ? "selected" : "all"}</button>}
+        {live ? <button className="btn danger" onClick={stop}><Square size={14} />{t("ot.end")}</button>
+          : <button className="btn" onClick={start}><Play size={14} />{t((mode === "store" ? "ot.store" : "ot.start") + (st().sel.length ? "Sel" : "All"))}</button>}
       </>}>
       <div className="muted">{m.text}</div>
       <div className="row">
-        <input className="input grow" readOnly value={file?.name ?? ""} placeholder="No file" />
-        <button className="btn" disabled={live} onClick={async () => setFile(await chooseMedia())}><FolderOpen size={14} />Browse</button>
-        <button className="btn ghost" disabled={live} onClick={useLast}><Mic size={14} />Last recording</button>
+        <input className="input grow" readOnly value={file?.name ?? ""} placeholder={t("ot.noFile")} />
+        <button className="btn" disabled={live} onClick={async () => setFile(await chooseMedia())}><FolderOpen size={14} />{t("ot.browse")}</button>
+        <button className="btn ghost" disabled={live} onClick={useLast}><Mic size={14} />{t("ot.last")}</button>
       </div>
       {file && <MediaPlayer src={teacherSrc(file)} height={isVideo(file.name) ? 260 : 90} />}
     </Dialog>
@@ -78,7 +79,7 @@ export function CinemaDialog() {
   const [full, setFull] = useState(true);
   const sync = useMediaSync(onlineIds, live);
   const start = () => {
-    if (!file) return toast("Choose a video first", true);
+    if (!file) return toast(t("ot.chooseVideo"), true);
     send(onlineIds(), { t: "view", v: "media", url: studentSrc(file), video: isVideo(file.name), full, title: file.name, lock: true });
     setLive(true);
   };
@@ -91,14 +92,14 @@ export function CinemaDialog() {
     return () => window.removeEventListener("lanlab-stop", stop);
   });
   return (
-    <Dialog title="Video — network cinema" onClose={() => { if (live) stop(); closeDialog(); }} width={820}
+    <Dialog title={t("cin.title")} onClose={() => { if (live) stop(); closeDialog(); }} width={820}
       footer={<>
-        <label className="check"><input type="checkbox" checked={full} disabled={live} onChange={(e) => setFull(e.target.checked)} />Full screen on students</label>
+        <label className="check"><input type="checkbox" checked={full} disabled={live} onChange={(e) => setFull(e.target.checked)} />{t("cin.full")}</label>
         <span className="spacer" />
-        {live ? <button className="btn danger" onClick={stop}><Square size={14} />Stop</button> : <button className="btn" onClick={start}><Play size={14} />Play to students</button>}
+        {live ? <button className="btn danger" onClick={stop}><Square size={14} />{t("common.stop")}</button> : <button className="btn" onClick={start}><Play size={14} />{t("cin.play")}</button>}
       </>}>
-      <MediaPlayer src={teacherSrc(file)} height={440} apiRef={sync.ref} extra={<button title="Open" disabled={live} onClick={async () => setFile(await chooseMedia())}><FolderOpen size={14} /></button>} />
-      <div className="muted small">Play, pause and seek here — students follow. Formats: MP4 (H.264), WebM, MP3, WAV, OGG.</div>
+      <MediaPlayer src={teacherSrc(file)} height={440} apiRef={sync.ref} extra={<button title={t("dl.open")} disabled={live} onClick={async () => setFile(await chooseMedia())}><FolderOpen size={14} /></button>} />
+      <div className="muted small">{t("cin.hint")}</div>
     </Dialog>
   );
 }
@@ -108,8 +109,8 @@ export function OralExamDialog() {
   const [dir, setDir] = useState("");
   const [file, setFile] = useState<MediaFile | null>(null);
   const [source, setSource] = useState<"file" | "device">("file");
-  const [tip, setTip] = useState("Listen to the question, then answer after the beep.");
-  const [sentence, setSentence] = useState("Hello, my name is … and I am testing my microphone.");
+  const [tip, setTip] = useState(t("oe.tipDefault"));
+  const [sentence, setSentence] = useState(t("oe.sentenceDefault"));
   const [live, setLive] = useState(false);
   const [res, setRes] = useState<Record<string, string>>({});
   const [play, setPlay] = useState("");
@@ -131,37 +132,37 @@ export function OralExamDialog() {
     setLive(false);
   };
   return (
-    <Dialog title="Oral exam" onClose={() => { if (live) end(); closeDialog(); }} width={860} height="82vh"
+    <Dialog title={t("tool.oralExam")} onClose={() => { if (live) end(); closeDialog(); }} width={860} height="82vh"
       footer={<>
-        <button className="btn ghost" disabled={live} onClick={() => send(onlineIds(), { t: "view", v: "oral", test: true, tip: "Read the sentence aloud to test your microphone:", sentence })}><Mic size={14} />Test record</button>
+        <button className="btn ghost" disabled={live} onClick={() => send(onlineIds(), { t: "view", v: "oral", test: true, tip: t("oe.testTip"), sentence })}><Mic size={14} />{t("oe.testRec")}</button>
         <span className="spacer" />
-        {live ? <button className="btn danger" onClick={end}><Square size={14} />End and collect</button> : <button className="btn" onClick={begin}><Play size={14} />Exam begins</button>}
-        <button className="btn ghost" onClick={() => invoke("open_path", { path: dir }).catch(toastErr)}><FolderOpen size={14} />Open results folder</button>
+        {live ? <button className="btn danger" onClick={end}><Square size={14} />{t("oe.endCollect")}</button> : <button className="btn" onClick={begin}><Play size={14} />{t("oe.begin")}</button>}
+        <button className="btn ghost" onClick={() => invoke("open_path", { path: dir }).catch(toastErr)}><FolderOpen size={14} />{t("oe.openResults")}</button>
       </>}>
       <div className="row" style={{ alignItems: "stretch", flex: 1, minHeight: 0 }}>
         <div className="col" style={{ width: 240 }}>
-          <b>Result — all students</b>
+          <b>{t("oe.resultAll")}</b>
           <div className="list grow">
             {onlineIds().map((id) => (
               <div key={id} className="item" onClick={() => res[id] && setPlay(res[id])}>
-                <span className="ellipsis grow">{displayName(students[id])}</span><span className={res[id] ? "chip" : "muted small"}>{res[id] ? "✓ received" : live ? "recording…" : "—"}</span>
+                <span className="ellipsis grow">{displayName(students[id])}</span><span className={res[id] ? "chip" : "muted small"}>{res[id] ? t("oe.received") : live ? t("oe.recording") : "—"}</span>
               </div>
             ))}
           </div>
-          <div className="muted small">Click a received answer to play it.</div>
+          <div className="muted small">{t("oe.clickPlay")}</div>
           {play && <RecordingPlayer key={play} url={convertFileSrc(play)} />}
         </div>
         <div className="col grow">
-          <MediaPlayer src={teacherSrc(file)} height={150} extra={<button title="Open" disabled={live} onClick={async () => setFile(await chooseMedia())}><FolderOpen size={14} /></button>} />
-          <fieldset><legend>Exam</legend>
-            <label className="row">Duration <input className="input" style={{ width: 70 }} type="number" min={0} value={minutes} onChange={(e) => setMinutes(Math.max(0, +e.target.value))} /> minutes (0 = until you end it)</label>
-            <label className="row">Question source
-              <label className="check"><input type="radio" checked={source === "file"} onChange={() => setSource("file")} />Media file</label>
-              <label className="check"><input type="radio" checked={source === "device"} onChange={() => setSource("device")} />Teacher's voice (broadcast)</label></label>
-            <label className="row">Save answers to <input className="input grow" value={dir} onChange={(e) => setDir(e.target.value)} /><button className="btn ghost sm" onClick={async () => { const d = await pickDir(); if (d) setDir(d); }}>Browse</button></label>
+          <MediaPlayer src={teacherSrc(file)} height={150} extra={<button title={t("dl.open")} disabled={live} onClick={async () => setFile(await chooseMedia())}><FolderOpen size={14} /></button>} />
+          <fieldset><legend>{t("tool.exam")}</legend>
+            <label className="row">{t("oe.duration")} <input className="input" style={{ width: 70 }} type="number" min={0} value={minutes} onChange={(e) => setMinutes(Math.max(0, +e.target.value))} /> {t("oe.minutes")}</label>
+            <label className="row">{t("oe.source")}
+              <label className="check"><input type="radio" checked={source === "file"} onChange={() => setSource("file")} />{t("oe.mediaFile")}</label>
+              <label className="check"><input type="radio" checked={source === "device"} onChange={() => setSource("device")} />{t("oe.teacherVoice")}</label></label>
+            <label className="row">{t("oe.saveTo")} <input className="input grow" value={dir} onChange={(e) => setDir(e.target.value)} /><button className="btn ghost sm" onClick={async () => { const d = await pickDir(); if (d) setDir(d); }}>{t("ot.browse")}</button></label>
           </fieldset>
-          <label className="field">Tip text shown to students<textarea className="input" rows={2} value={tip} onChange={(e) => setTip(e.target.value)} /></label>
-          <label className="field">Test record sentence<textarea className="input" rows={2} value={sentence} onChange={(e) => setSentence(e.target.value)} /></label>
+          <label className="field">{t("oe.tip")}<textarea className="input" rows={2} value={tip} onChange={(e) => setTip(e.target.value)} /></label>
+          <label className="field">{t("oe.sentence")}<textarea className="input" rows={2} value={sentence} onChange={(e) => setSentence(e.target.value)} /></label>
         </div>
       </div>
     </Dialog>
@@ -172,23 +173,23 @@ export function OralExamDialog() {
 export function StudyDialog() {
   const [items, setItems] = useState<{ name: string; path: string }[]>([]);
   const start = async () => {
-    if (!items.length) return toast("Add materials first", true);
+    if (!items.length) return toast(t("st2.addFirst"), true);
     try {
       const shared = await Promise.all(items.map(async (x) => ({ name: x.name, url: lanUrl(await share(x.path)) })));
       send(targets(), { t: "view", v: "study", items: shared });
-      toast(`Self-learning started on ${targets().length} computers`);
+      toast(t("sl.started", { count: targets().length }));
       closeDialog();
     } catch (e) {
       toastErr(e);
     }
   };
   return (
-    <Dialog title="Self-learning" onClose={closeDialog} width={560}
-      footer={<><button className="btn ghost" onClick={() => send(targets(), { t: "view", v: "none" })}>End self-learning</button><span className="spacer" /><button className="btn" onClick={start}><Play size={14} />Start for {st().sel.length ? "selected" : "all"}</button></>}>
-      <div className="muted">Students get a library of these files to open at their own pace; they can save copies to their own study folder.</div>
-      <button className="btn ghost" onClick={async () => setItems([...items, ...(await pickFiles({ multiple: true })).map((p) => ({ name: baseName(p), path: p }))])}><FolderOpen size={14} />Add materials</button>
+    <Dialog title={t("tool.study")} onClose={closeDialog} width={560}
+      footer={<><button className="btn ghost" onClick={() => send(targets(), { t: "view", v: "none" })}>{t("sl.end")}</button><span className="spacer" /><button className="btn" onClick={start}><Play size={14} />{st().sel.length ? t("ot.startSel") : t("ot.startAll")}</button></>}>
+      <div className="muted">{t("sl.hint")}</div>
+      <button className="btn ghost" onClick={async () => setItems([...items, ...(await pickFiles({ multiple: true })).map((p) => ({ name: baseName(p), path: p }))])}><FolderOpen size={14} />{t("sl.add")}</button>
       <div className="list" style={{ minHeight: 120, maxHeight: 260 }}>
-        {items.map((x, i) => <div key={i} className="item"><span className="ellipsis grow">{x.name}</span><button className="btn sm ghost" onClick={() => setItems(items.filter((_, j) => j !== i))}>Remove</button></div>)}
+        {items.map((x, i) => <div key={i} className="item"><span className="ellipsis grow">{x.name}</span><button className="btn sm ghost" onClick={() => setItems(items.filter((_, j) => j !== i))}>{t("grp.remove")}</button></div>)}
       </div>
     </Dialog>
   );

@@ -1,6 +1,7 @@
 import { invoke as tauriInvoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { t } from "./i18n";
 
 export { listen, convertFileSrc };
 
@@ -34,7 +35,7 @@ export async function pickSave(defaultPath: string, filters?: { name: string; ex
 }
 
 export const MEDIA_EXT = ["mp4", "webm", "m4v", "mov", "mp3", "wav", "ogg", "m4a", "aac", "flac", "opus"];
-export const MEDIA_FILTER = [{ name: "Media", extensions: MEDIA_EXT }, { name: "All files", extensions: ["*"] }];
+export const mediaFilter = () => [{ name: t("ui.media"), extensions: MEDIA_EXT }, { name: t("ui.allFiles"), extensions: ["*"] }];
 
 export function baseName(p: string): string {
   return p.split(/[\\/]/).pop() ?? p;

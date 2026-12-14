@@ -195,6 +195,8 @@ const TOAST_WATCH = `addEventListener("DOMContentLoaded", () => new MutationObse
 async function goto(path, scenario = {}) {
   const nav = ++navs;
   if (scriptId) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId });
+  // the UI language persists in localStorage; every load starts from the scenario's navigator.language instead
+  await cdp.send("Storage.clearDataForOrigin", { origin: BASE, storageTypes: "local_storage" }).catch(() => {});
   scriptId = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__E2E = ${JSON.stringify({ ...scenario, nav })}; window.__toasts = [];\n${MOCK}\n${TOAST_WATCH}` })).identifier;
   await cdp.send("Page.navigate", { url: BASE + path });
   await waitFor(`window.__E2E?.nav === ${nav} && document.readyState === "complete"`, `${path} to load`, 20000);
@@ -463,6 +465,43 @@ async function student(svc) {
   await goto("/student.html", { svc });
 }
 
+// ---------------- toolbar layout ----------------
+
+/** Every toolbar label: no overlap, no clipping, inside the toolbar; mid-word breaks are only warnings. */
+const TOOLBAR_LAYOUT = `(() => {
+          const tb = document.querySelector(".toolbar"), tr = tb.getBoundingClientRect();
+          const L = [...tb.querySelectorAll(".tool > span")].map((s) => ({ t: s.textContent, r: s.getBoundingClientRect(), s }));
+          const bad = [], warn = [];
+          for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
+            const a = L[i].r, b = L[j].r;
+            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) bad.push('"' + L[i].t + '" overlaps "' + L[j].t + '"');
+          }
+          for (const { t, r, s } of L) {
+            if (s.scrollWidth > s.clientWidth) bad.push('"' + t + '" clipped (scrollWidth ' + s.scrollWidth + ' > clientWidth ' + s.clientWidth + ')');
+            if (s.scrollHeight > s.clientHeight + 1) bad.push('"' + t + '" clipped vertically');
+            if (r.right > tr.right + 0.5 || r.left < tr.left - 0.5) bad.push('"' + t + '" outside the visible toolbar (right ' + Math.round(r.right) + ' > ' + Math.round(tr.right) + ')');
+            // a word wrapped mid-word ("Simultane-ous") is legible but ugly: report, don't fail
+            const n = s.firstChild, words = t.split(/\\s+/);
+            let at = 0;
+            for (const w of words) {
+              const k = t.indexOf(w, at); at = k + w.length;
+              if (!n || n.nodeType !== 3) break;
+              const rg = document.createRange(); rg.setStart(n, k); rg.setEnd(n, k + w.length);
+              const tops = new Set([...rg.getClientRects()].map((x) => Math.round(x.top)));
+              if (tops.size > 1) warn.push('"' + w + '" broken across lines');
+            }
+          }
+          return { bad, warn, n: L.length, overflow: tb.scrollWidth - tb.clientWidth };
+        })()`;
+
+// ---------------- language ----------------
+
+// Latin words that may stay in a Russian UI: product names, units, and the mock backend's sample data
+const LATIN_OK = /\b(LanLab (Teacher|Student|License Manager)|Group 1|WebM|OGG|CD-ROM|CD|ROM|youtube|LanLab|OK|PIN|IP|MAC|URL|USB|PDF|MP3|WAV|MP4|ID|LAN|Wi-Fi|Ctrl|Alt|Shift|Esc|Windows|Ubuntu|Linux|Trial|Ms|Mr|Carter|Lee|Lab|PC|English|French|B1|A2|Student|Room|LAB|admin|Administrator|Notepad|notepad|exe|example|com|https?|mp3|mp4|pdf|png|wav|lic|Users|Documents|Downloads|Study|Recordings|Submitted|lesson\d*|notes|user\d+|Win|Pro|Microphone|Headset|Audio)\b/g;
+/** English words left in a text that should be Russian (after removing allowed Latin words and sample data). */
+const englishLeft = (text) => [...new Set((String(text ?? "").replace(/#[0-9a-f]{3,8}\b|\b(?=[0-9a-f]*\d)[0-9a-f]{6}\b|\b(ffffff|ffff)\b|https?:\/\/\S+|[\w.-]+\.(mp3|mp4|pdf|png|wav|exe|lic)\b|[A-Z]:[\\/]\S*/g, " ").replace(LATIN_OK, " ").match(/[A-Za-z]{2,}/g) ?? []))];
+const cyr = (s) => /[\u0400-\u04FF]/.test(String(s ?? ""));
+
 // ---------------- cases ----------------
 
 async function main() {
@@ -539,31 +578,7 @@ async function main() {
       for (const [w, h] of [[1280, 800], [1440, 900]]) {
         await teacher([w, h]);
         await sleep(200);
-        const r = await evaluate(`(() => {
-          const tb = document.querySelector(".toolbar"), tr = tb.getBoundingClientRect();
-          const L = [...tb.querySelectorAll(".tool > span")].map((s) => ({ t: s.textContent, r: s.getBoundingClientRect(), s }));
-          const bad = [], warn = [];
-          for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
-            const a = L[i].r, b = L[j].r;
-            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) bad.push('"' + L[i].t + '" overlaps "' + L[j].t + '"');
-          }
-          for (const { t, r, s } of L) {
-            if (s.scrollWidth > s.clientWidth) bad.push('"' + t + '" clipped (scrollWidth ' + s.scrollWidth + ' > clientWidth ' + s.clientWidth + ')');
-            if (s.scrollHeight > s.clientHeight + 1) bad.push('"' + t + '" clipped vertically');
-            if (r.right > tr.right + 0.5 || r.left < tr.left - 0.5) bad.push('"' + t + '" outside the visible toolbar (right ' + Math.round(r.right) + ' > ' + Math.round(tr.right) + ')');
-            // a word wrapped mid-word ("Simultane-ous") is legible but ugly: report, don't fail
-            const n = s.firstChild, words = t.split(/\\s+/);
-            let at = 0;
-            for (const w of words) {
-              const k = t.indexOf(w, at); at = k + w.length;
-              if (!n || n.nodeType !== 3) break;
-              const rg = document.createRange(); rg.setStart(n, k); rg.setEnd(n, k + w.length);
-              const tops = new Set([...rg.getClientRects()].map((x) => Math.round(x.top)));
-              if (tops.size > 1) warn.push('"' + w + '" broken across lines');
-            }
-          }
-          return { bad, warn, n: L.length, overflow: tb.scrollWidth - tb.clientWidth };
-        })()`);
+        const r = await evaluate(TOOLBAR_LAYOUT);
         item(`${w}x${h}: ${r.n} labels, no overlap/clipping`, r.bad.length === 0, r.bad.join("; "), await shot(`5 toolbar ${w}x${h}`));
         if (r.warn.length) console.log(`  note ${w}x${h}: ${r.warn.join("; ")}`);
       }
@@ -858,6 +873,152 @@ async function main() {
       await sleep(300);
       const cs = await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "reveal_path" || c.cmd === "open_path")`);
       item("row action calls reveal_path (not open_path) with the file", cs.length === 1 && cs[0].cmd === "reveal_path" && cs[0].args.path === "C:/Users/t/Documents/LanLab/Submitted/essay.docx", JSON.stringify(cs));
+      await closeAll();
+    });
+
+    // ---------- stage 4: Russian UI (docs/specs/stage4.md §1) ----------
+
+    await runCase("15 Russian UI", async () => {
+      const RU = { lang: "ru-RU" }; // OS/WebView language → default UI language
+      const toolbarLabels = () => evaluate(`[...document.querySelectorAll(".toolbar .tool > span")].map((s) => s.textContent.trim())`);
+      const dialogTitles = `[...document.querySelectorAll('[role=dialog], .rc, .s-pop')].map((d) => (d.getAttribute("aria-label") || d.querySelector("header, .bar")?.textContent || "").trim())`;
+
+      // login page
+      await viewport(1440, 900);
+      await goto("/teacher.html", RU);
+      await waitFor(`${q(".login form button")}`, "login form");
+      const login = await evaluate(`document.querySelector(".login").innerText`);
+      item("ru login page is Russian", cyr(login) && !englishLeft(login).length, `English left: ${englishLeft(login).join(", ")}`, await shot("15a ru login"));
+
+      // toolbar labels + layout at both sizes (same check as case 5)
+      for (const [w, h] of [[1280, 800], [1440, 900]]) {
+        await teacher([w, h], RU);
+        await sleep(200);
+        const labels = await toolbarLabels();
+        const eng = labels.filter((l) => !cyr(l) || englishLeft(l).length);
+        item(`${w}x${h}: ${labels.length} toolbar labels are Russian`, labels.length > 10 && !eng.length, eng.map((l) => JSON.stringify(l)).join(", "));
+        const r = await evaluate(TOOLBAR_LAYOUT);
+        item(`${w}x${h}: Russian toolbar, no overlap/clipping`, r.bad.length === 0, r.bad.join("; "), await shot(`15 ru toolbar ${w}x${h}`));
+        if (r.warn.length) console.log(`  note ${w}x${h}: ${r.warn.join("; ")}`);
+      }
+
+      // status bar, side panel, dock
+      await teacher([1440, 900], RU);
+      for (const [what, sel] of [["status bar", ".status"], ["right panel", ".side-head, .fgrid"], ["dock", ".dock"]]) {
+        const txt = await evaluate(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((e) => e.innerText).join(" ")`);
+        item(`ru ${what} has no English`, !englishLeft(txt).length, `English left: ${englishLeft(txt).join(", ")}`);
+      }
+
+      // every dialog reachable from the toolbar and the side head: title must be Russian
+      let base = await state();
+      const reopen = async () => (await teacher([1440, 900], RU));
+      const titlesSeen = [];
+      const tryOpen = async (label, open) => {
+        const before = await state();
+        const e0 = errors.length;
+        try { await open(); } catch (e) { item(`ru ${label}`, false, e.message); return; }
+        await settle(before);
+        const titles = (await evaluate(dialogTitles)).filter(Boolean);
+        for (const t of titles.slice(before.dialogs)) {
+          titlesSeen.push(t);
+          const eng = englishLeft(t);
+          item(`ru dialog "${t}" (${label})`, cyr(t) && !eng.length && errors.length === e0, (eng.length ? `English left: ${eng.join(", ")}` : "") + (errors.length > e0 ? " uncaught: " + errors.slice(e0).join(" || ") : ""), eng.length || !cyr(t) ? await shot(`15 ru dialog ${label}`) : "");
+          const body = await evaluate(`[...document.querySelectorAll('[role=dialog], .rc')].pop()?.innerText ?? ""`);
+          const left = englishLeft(body);
+          if (left.length) item(`ru dialog "${t}" body has no English`, false, left.slice(0, 15).join(", "), await shot(`15 ru dialog body ${label}`));
+        }
+        if (await closeAll()) base = await reopen();
+        else if ((await state()).sig !== base.sig) base = await reopen();
+      };
+      const tools = await evaluate(`[...document.querySelectorAll(".toolbar .tool")].map((b) => ({ label: b.title, menu: !!b.querySelector(".caret") }))`);
+      for (const t of tools) {
+        const sel = `[...document.querySelectorAll(".toolbar .tool")].find((b) => b.title === ${JSON.stringify(t.label)})`;
+        if (!t.menu) { await tryOpen(t.label, () => click(sel)); continue; }
+        await click(sel);
+        await sleep(300);
+        const items = await evaluate(`[...document.querySelectorAll(".menu button")].map((b) => b.textContent.trim())`);
+        const eng = items.filter((l) => englishLeft(l).length);
+        item(`ru menu "${t.label}" items are Russian`, items.length > 0 && !eng.length, eng.join(", "));
+        await closeAll();
+        for (let i = 0; i < items.length; i++) {
+          await tryOpen(`${t.label} › ${items[i]}`, async () => {
+            await click(sel);
+            await waitFor(`document.querySelectorAll(".menu button").length > ${i}`, "menu");
+            await sleep(150);
+            await click(q(".menu button", i));
+          });
+        }
+      }
+      for (const b of await evaluate(`[...document.querySelectorAll(".side-head button[title], .toolbar .right button[title]")].map((b) => b.title)`)) {
+        item(`ru button title "${b}" is Russian`, cyr(b) && !englishLeft(b).length);
+      }
+      const settingsBtn = `[...document.querySelectorAll(".side-head button[title]")].find((b) => b.querySelector("svg") && /Настройк/i.test(b.title))`;
+      if (await evaluate(`!!${settingsBtn}`)) await tryOpen("Settings", () => click(settingsBtn));
+      else item("ru Settings button found (title contains «Настройки»)", false, await evaluate(`[...document.querySelectorAll(".side-head button[title]")].map((b) => b.title).join(", ")`));
+      item("ru: at least 15 dialogs checked", titlesSeen.length >= 15, `${titlesSeen.length}: ${titlesSeen.join(" | ")}`);
+
+      // student page
+      await viewport(1024, 700);
+      await goto("/student.html", { svc: "paired", ...RU });
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      await sleep(300);
+      const panel = await evaluate(`document.body.innerText`);
+      item("ru student panel is Russian", cyr(panel) && !englishLeft(panel).length, `English left: ${englishLeft(panel).join(", ")}`, await shot("15 ru student panel"));
+      await goto("/student.html", { svc: "unpaired", ...RU });
+      await waitFor(`document.querySelectorAll(".s-setup .list .item b").length === 2`, "room list");
+      const join = await evaluate(`document.body.innerText`);
+      item("ru student join screen is Russian", cyr(join) && !englishLeft(join).length, `English left: ${englishLeft(join).join(", ")}`, await shot("15 ru student join"));
+      for (const [label, cmds, enTitle] of OVERLAYS) {
+        await goto("/student.html", { svc: "paired", ...RU });
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        for (const m of [cmds].flat()) await emit("cmd", m);
+        try {
+          await waitFor(`document.querySelector(".s-pop header")`, "pop-up", 5000);
+          await sleep(200);
+          const h = await evaluate(`[...document.querySelectorAll(".s-pop header")].map((x) => x.textContent.trim()).join(" | ")`);
+          item(`ru student overlay ${label}: "${h}"`, cyr(h) && !h.includes(enTitle) && !englishLeft(h).length, englishLeft(h).join(", "));
+        } catch (e) {
+          item(`ru student overlay ${label}`, false, e.message);
+        }
+      }
+
+      // editor and whiteboard
+      for (const p of ["editor", "whiteboard"]) {
+        await viewport(1440, 900);
+        await goto(`/${p}.html`, RU);
+        await sleep(500);
+        const txt = await evaluate(`document.getElementById("root").innerText + " " + [...document.querySelectorAll("[title], [placeholder]")].map((e) => (e.title || "") + " " + (e.placeholder || "")).join(" ")`);
+        item(`ru ${p} is Russian`, cyr(txt) && !englishLeft(txt).length, `English left: ${englishLeft(txt).slice(0, 20).join(", ")}`, await shot(`15 ru ${p}`));
+      }
+    });
+
+    await runCase("16 language switch in Settings (and back)", async () => {
+      const langSel = `[...document.querySelectorAll('[role=dialog] select')].find((s) => [...s.options].some((o) => o.value === "ru") && [...s.options].some((o) => o.value === "en"))`;
+      const pick = (v) => evaluate(`(() => { const s = ${langSel}; const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set; set.call(s, ${JSON.stringify(v)}); s.dispatchEvent(new Event("change", { bubbles: true })); return s.value; })()`);
+      const settings = `document.querySelector('.side-head button[title="Settings"], .side-head button[title="Настройки"]')`;
+      const labels = () => evaluate(`[...document.querySelectorAll(".toolbar .tool > span")].map((s) => s.textContent.trim()).join(" | ")`);
+      await teacher();
+      item("starts in English (navigator en-US)", !cyr(await labels()), await labels());
+      await click(settings);
+      await waitFor(`document.querySelector("[role=dialog]")`, "Settings dialog");
+      if (!(await evaluate(`!!${langSel}`))) {
+        // the option may live on another tab
+        for (let i = 0; i < (await count("[role=dialog] .tabs button")) && !(await evaluate(`!!${langSel}`)); i++) await click(q("[role=dialog] .tabs button", i)), await sleep(150);
+      }
+      if (!(await evaluate(`!!${langSel}`))) return item("Settings has a language select with en/ru", false, "", await shot("16 settings"));
+      item("Settings has a language select with en/ru", true);
+      const c0 = await evaluate(`window.__calls.length`);
+      await pick("ru");
+      await sleep(400);
+      const ru = await labels();
+      item("choosing Русский switches the toolbar without a reload", cyr(ru), ru, await shot("16 switched to ru"));
+      item("dialog title follows the language", cyr(await evaluate(`document.querySelector("[role=dialog] header").textContent`)));
+      const saved = await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "cfg_set").map((c) => JSON.stringify(c.args))`);
+      item("language saved in the teacher config (cfg_set)", saved.some((x) => /"ru"/.test(x)), saved.join(" "));
+      await pick("en");
+      await sleep(400);
+      const en = await labels();
+      item("switching back to English restores English labels", !cyr(en) && /Broadcast/i.test(en), en, await shot("16 back to en"));
       await closeAll();
     });
   } finally {

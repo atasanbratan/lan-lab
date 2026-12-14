@@ -43,6 +43,8 @@ struct Cfg {
     salt: String,
     admin: String,
     allow_commands: bool,
+    /// UI language of this PC ("en" / "ru"); empty = follow the OS
+    lang: String,
 }
 
 impl Default for Cfg {
@@ -56,6 +58,7 @@ impl Default for Cfg {
             admin: auth::hash_password(&salt, ""),
             salt,
             allow_commands: true,
+            lang: String::new(),
         }
     }
 }
@@ -141,7 +144,7 @@ impl Svc {
         let t = self.teacher.lock().unwrap().clone();
         json!({"paired": !c.key.is_empty(), "room": c.room, "teacherName": c.teacher, "connected": !t.is_null(),
                "teacher": t, "name": self.name(), "host": sys::hostname(), "allowCommands": c.allow_commands,
-               "version": labcore::VERSION})
+               "lang": c.lang, "version": labcore::VERSION})
     }
     /// Fields of `hello` / `info` describing this computer.
     fn info(&self) -> Value {
@@ -612,6 +615,9 @@ fn cfg_set(svc: &Svc, admin: &str, patch: &Value) -> Result<()> {
         }
         if let Some(b) = patch["allowCommands"].as_bool() {
             c.allow_commands = b;
+        }
+        if let Some(l) = patch["lang"].as_str().filter(|l| ["", "en", "ru"].contains(l)) {
+            c.lang = l.to_string();
         }
         if let Some(pw) = patch["newAdmin"].as_str() {
             c.admin = auth::hash_password(&c.salt, pw);

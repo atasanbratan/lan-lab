@@ -4,6 +4,7 @@ import { invoke } from "../shared/tauri";
 import { Answers, letter, Paper, PaperQ } from "../shared/exam";
 import { confirm, fmtTime, toast, useInterval } from "../shared/ui";
 import { abs, Msg, S, set, toTeacher } from "./state";
+import { t } from "../shared/i18n";
 
 const Att = ({ list }: { list: { name: string; url: string }[] }) => (
   <>{list.map((a) => /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(a.name) ? <img key={a.url} className="att-img" alt={a.name} src={abs(a.url)} />
@@ -23,9 +24,9 @@ function OralAnswer({ q, done, onDone, disabled }: { q: PaperQ; done: boolean; o
   };
   return (
     <div className="row">
-      {rec ? <button className="btn danger" onClick={stop}><Square size={14} />Stop and hand in recording</button>
-        : <button className="btn" disabled={disabled} onClick={start}><Circle size={14} />{done ? "Record again" : "Record answer"}</button>}
-      {done && !rec && <span className="chip">✓ recording handed in</span>}
+      {rec ? <button className="btn danger" onClick={stop}><Square size={14} />{t("se.stopHand")}</button>
+        : <button className="btn" disabled={disabled} onClick={start}><Circle size={14} />{done ? t("se.again") : t("so.recAnswer")}</button>}
+      {done && !rec && <span className="chip">{t("se.handed")}</span>}
     </div>
   );
 }
@@ -36,7 +37,7 @@ function Question({ q, a, set: put, ro, correct }: { q: PaperQ; a: unknown; set:
   return (
     <div className="q">
       {q.group && <div className="qgroup"><b>{q.group.title}</b><div>{q.group.text}</div><Att list={q.group.attach} /></div>}
-      <div className="qtext"><b>{q.n}.</b> {q.text} <span className="muted small">({q.score} pts{q.multi ? ", choose all that apply" : ""}{q.type === "wrong" ? ", choose the wrong one" : ""})</span></div>
+      <div className="qtext"><b>{q.n}.</b> {q.text} <span className="muted small">({t("pr.pts", { n: q.score })}{q.multi ? t("se.multi") : ""}{q.type === "wrong" ? t("se.wrong") : ""})</span></div>
       <Att list={q.attach} />
       {["choice", "wrong", "picture"].includes(q.type) && (
         <div className={q.type === "picture" ? "opts pics" : "opts"}>
@@ -50,7 +51,7 @@ function Question({ q, a, set: put, ro, correct }: { q: PaperQ; a: unknown; set:
       )}
       {q.type === "fill" && (
         <div className="row wrap">{Array.from({ length: q.blanks }, (_, i) => (
-          <input key={i} className="input" style={{ width: 180 }} disabled={ro} placeholder={`Blank ${i + 1}`} value={((a as string[]) ?? [])[i] ?? ""}
+          <input key={i} className="input" style={{ width: 180 }} disabled={ro} placeholder={t("ed.blankN", { n: i + 1 })} value={((a as string[]) ?? [])[i] ?? ""}
             onChange={(e) => { const v = [...((a as string[]) ?? [])]; v[i] = e.target.value; put(v); }} />
         ))}</div>
       )}
@@ -63,7 +64,7 @@ function Question({ q, a, set: put, ro, correct }: { q: PaperQ; a: unknown; set:
         ))}</div>
       )}
       {(q.type === "essay" || q.type === "subjective") && <textarea className="input" rows={q.type === "essay" ? 8 : 4} disabled={ro} value={(a as string) ?? ""} onChange={(e) => put(e.target.value)} />}
-      {correct != null && <div className="answer">Answer: {correct}</div>}
+      {correct != null && <div className="answer">{t("se.answer", { a: correct })}</div>}
     </div>
   );
 }
@@ -100,7 +101,7 @@ export function ExamView({ v }: { v: Msg }) {
   const canHand = !v.minSubmitAt || now >= v.minSubmitAt;
   const hand = async () => {
     const missing = paper.questions.filter((q) => q.type !== "oral" && (answers[q.id] == null || answers[q.id] === "" || (Array.isArray(answers[q.id]) && !(answers[q.id] as unknown[]).length))).length;
-    if (!(await confirm("Hand in", missing ? `${missing} question(s) are unanswered. Hand in anyway?` : "Hand in your exam? You cannot change it afterwards."))) return;
+    if (!(await confirm(t("se.hand"), missing ? t("se.missing", { count: missing }) : t("se.handQ")))) return;
     submit(true);
     setState("handed");
   };
@@ -108,15 +109,15 @@ export function ExamView({ v }: { v: Msg }) {
   return (
     <div className="s-exam">
       <div className="s-title">
-        <b className="grow ellipsis">{v.title || paper.title}{v.slot ? ` — paper ${v.slot}` : ""}</b>
-        {v.review && v.graded && <span className="chip">Score {v.graded.score} / {v.graded.max}</span>}
+        <b className="grow ellipsis">{v.title || paper.title}{v.slot ? ` — ${t("ex.paperN", { n: v.slot })}` : ""}</b>
+        {v.review && v.graded && <span className="chip">{t("st.score")} {v.graded.score} / {v.graded.max}</span>}
         {left != null && state === "open" && <span className={"time big" + (left < 60 ? " warn" : "")}>{fmtTime(left)}</span>}
-        {state === "open" && <button className="btn" disabled={!canHand} title={canHand ? "" : "Not yet allowed"} onClick={hand}><Send size={14} />Hand in</button>}
-        {(state === "closed" || v.review) && <button className="btn ghost" onClick={() => set({ view: { v: "none" } })}>Close</button>}
+        {state === "open" && <button className="btn" disabled={!canHand} title={canHand ? "" : t("se.notYet")} onClick={hand}><Send size={14} />{t("se.hand")}</button>}
+        {(state === "closed" || v.review) && <button className="btn ghost" onClick={() => set({ view: { v: "none" } })}>{t("common.close")}</button>}
       </div>
-      {state === "handed" && <div className="s-banner">Handed in — wait for your teacher.</div>}
-      {state === "suspended" && <div className="s-banner">The exam is paused by your teacher.{ev?.note ? ` (${ev.note})` : ""}</div>}
-      {state === "closed" && !v.review && <div className="s-banner">The exam has ended. Your answers were collected.</div>}
+      {state === "handed" && <div className="s-banner">{t("se.handedIn")}</div>}
+      {state === "suspended" && <div className="s-banner">{t("se.paused")}{ev?.note ? ` (${ev.note})` : ""}</div>}
+      {state === "closed" && !v.review && <div className="s-banner">{t("se.ended")}</div>}
       {media && <audio src={abs(media)} autoPlay controls={false} />}
       <div className="paper">
         <Att list={paper.attach} />

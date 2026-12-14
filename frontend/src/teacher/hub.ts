@@ -3,6 +3,7 @@ import { listen } from "../shared/tauri";
 import { createStore } from "../shared/store";
 import { toast } from "../shared/ui";
 import { displayName, patchStudent, reapplyVoiceTo, S, send, st, StudentInfo, G, License } from "./state";
+import { t } from "../shared/i18n";
 
 type Msg = { t: string; [k: string]: any };
 const bus = new EventTarget();
@@ -51,7 +52,7 @@ export function startHub() {
       if (s.voice.kind !== "none") reapplyVoiceTo(p.id);
       if (s.cast) {
         send([p.id], { t: "video", groups: [G.CLASS] });
-        send([p.id], { t: "view", v: "screen", g: G.CLASS, full: !s.cfg!.settings.castWindowed, title: "Teacher's screen" });
+        send([p.id], { t: "view", v: "screen", g: G.CLASS, full: !s.cfg!.settings.castWindowed, title: t("hub.teacherScreen") });
       }
       const pol = s.cfg!.settings;
       send([p.id], { t: "policy", lockOnLoss: !!pol.lockOnLoss, hideTray: !!pol.hideTray, handClear: pol.handClear ?? 0, lockImage: pol.lockText ?? "" });
@@ -68,13 +69,13 @@ export function startHub() {
   });
   listen<{ info: Partial<StudentInfo> }>("paired", ({ payload: { info } }) => {
     S.set((s) => ({ paired: [...s.paired, { info, ts: Date.now() }] }));
-    toast(`Added ${info.host ?? info.ip ?? "a computer"}`);
+    toast(t("hub.added", { host: info.host ?? info.ip ?? t("hub.aComputer") }));
   });
   listen<{ pin?: string; closed?: boolean }>("pairing", ({ payload: { pin, closed } }) => {
     if (closed) {
       // the teacher backend stops pairing after too many wrong PINs
       S.set((s) => ({ pairing: null, dialog: s.dialog?.id === "pairing" ? null : s.dialog }));
-      toast("Adding computers was stopped after too many wrong PINs. Open “Add computers” again to continue.", true);
+      toast(t("hub.pairStopped"), true);
     } else if (pin) S.set((s) => (s.pairing ? { pairing: { ...s.pairing, pin } } : {}));
   });
   listen<{ id: string; msg: Msg }>("msg", ({ payload: { id, msg } }) => {
@@ -83,7 +84,7 @@ export function startHub() {
     switch (msg.t) {
       case "hand":
         patchStudent(id, { hand: !!msg.on, handAt: Date.now() });
-        if (msg.on) toast(`✋ ${who} is asking for help`);
+        if (msg.on) toast(t("hub.hand", { who }));
         break;
       case "chat":
         // student-provided: coerce to string; keep the last CHAT_MAX lines per student
@@ -91,12 +92,12 @@ export function startHub() {
         toast(`💬 ${who}: ${String(msg.text ?? "").slice(0, 80)}`);
         break;
       case "err":
-        toast(`${who}: "${msg.what}" failed — ${msg.error}`, true);
+        toast(t("hub.err", { who, what: msg.what, error: msg.error }), true);
         break;
       case "uploaded":
         if (msg.kind === "Submitted" || msg.kind === "Practice") {
           files.set((f) => ({ list: [{ id, who, path: String(msg.path ?? ""), kind: msg.kind, ts: Date.now() }, ...f.list] }));
-          if (st().cfg!.settings.notifySubmit !== false) toast(`📄 ${who} submitted ${String(msg.path).split(/[\\/]/).pop()}`);
+          if (st().cfg!.settings.notifySubmit !== false) toast(t("hub.submitted", { who, file: String(msg.path).split(/[\\/]/).pop()! }));
         }
         break;
       case "warn":

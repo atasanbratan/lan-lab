@@ -15,11 +15,12 @@ import { TopicPanel } from "./panels/Topic";
 import { GroupTeachPanel } from "./panels/GroupTeach";
 import { ExamPanel } from "./panels/Exam";
 import { ExercisePanel } from "./panels/Exercise";
+import { t } from "../shared/i18n";
 
-const TITLES: Record<string, string> = {
-  monitor: "Screen Monitoring", multi: "Multi Broadcast", interpret: "Simultaneous translation", roleplay: "Role playing",
-  groupchat: "Group chat", topic: "Topic discussion", groupteach: "Group teaching", exam: "Exam", exercise: "Class exercise",
-};
+const TITLES = (): Record<string, string> => ({
+  monitor: t("rp.monitor"), multi: t("tool.multi"), interpret: t("tool.interpret"), roleplay: t("tool.roleplay"),
+  groupchat: t("tool.groupchat"), topic: t("tool.topic"), groupteach: t("tool.groupteach"), exam: t("tool.exam"), exercise: t("tool.exercise"),
+});
 
 type MI = [string, () => void, boolean?];
 
@@ -44,7 +45,7 @@ function HeadMenu({ icon, items, title }: { icon: ReactNode; items: () => MI[]; 
 }
 
 export function openWhiteboard() {
-  invoke("open_window", { o: { label: "whiteboard", url: "whiteboard.html", title: "ePointer", full: true, transparent: true, top: true, decorations: false } }).catch(toastErr);
+  invoke("open_window", { o: { label: "whiteboard", url: "whiteboard.html", title: t("rp.epointer"), full: true, transparent: true, top: true, decorations: false } }).catch(toastErr);
 }
 
 function Functions() {
@@ -54,19 +55,19 @@ function Functions() {
   );
   return (
     <div className="fgrid">
-      {F(<MonitorPlay size={26} />, "Screen Monitoring", () => set({ panel: "monitor" }), panel === "monitor")}
-      {F(<MousePointer2 size={26} />, "Remote Control", () => {
+      {F(<MonitorPlay size={26} />, t("rp.monitor"), () => set({ panel: "monitor" }), panel === "monitor")}
+      {F(<MousePointer2 size={26} />, t("rp.remote"), () => {
         const id = targets(true)[0];
-        if (!id) return toast("Select one student first", true);
+        if (!id) return toast(t("rp.selectOne"), true);
         set({ control: id });
       })}
-      {F(<Terminal size={26} />, "Remote Command", () => openDialog("command"))}
-      {F(<Highlighter size={26} />, "ePointer", openWhiteboard)}
-      {F(<UserCheck size={26} />, "Roll Call", () => openDialog("rollcall"))}
-      {F(<FolderUp size={26} />, "Transfer Files", () => openDialog("transfer"))}
-      {F(<Power size={26} />, "Start & Shutdown", () => openDialog("power"))}
-      {F(<Eye size={26} />, "Show Panel", () => send(targets(), { t: "view", v: "panel" }))}
-      {F(<EyeOff size={26} />, "Hide Panel", () => send(targets(), { t: "view", v: "none" }))}
+      {F(<Terminal size={26} />, t("rp.command"), () => openDialog("command"))}
+      {F(<Highlighter size={26} />, t("rp.epointer"), openWhiteboard)}
+      {F(<UserCheck size={26} />, t("rp.rollcall"), () => openDialog("rollcall"))}
+      {F(<FolderUp size={26} />, t("rp.transfer"), () => openDialog("transfer"))}
+      {F(<Power size={26} />, t("rp.power"), () => openDialog("power"))}
+      {F(<Eye size={26} />, t("rp.showPanel"), () => send(targets(), { t: "view", v: "panel" }))}
+      {F(<EyeOff size={26} />, t("rp.hidePanel"), () => send(targets(), { t: "view", v: "none" }))}
     </div>
   );
 }
@@ -89,7 +90,7 @@ function Dock() {
     if (recording) {
       await invoke("rec_stop").catch(toastErr);
       set({ recording: false });
-      toast("Recording saved: " + st().lastRecording);
+      toast(t("rp.recSaved", { path: st().lastRecording }));
     } else {
       const p = await invoke<string>("rec_start", { path: null }).catch((e) => (toastErr(e), ""));
       if (p) set({ recording: true, lastRecording: p });
@@ -99,10 +100,10 @@ function Dock() {
   return (
     <div className="dock">
       <div className="btns">
-        <button className={voice.kind === "broadcast" ? "live" : ""} onClick={() => setVoice(voice.kind === "broadcast" ? { kind: "none" } : { kind: "broadcast" })}><Megaphone size={20} />Broadcast</button>
-        <button className={recording ? "on" : ""} onClick={rec}><Mic size={20} />{recording ? "Stop" : "Record"}</button>
-        <button onClick={() => (st().lastRecording ? openDialog("player", { path: st().lastRecording }) : toast("Nothing recorded yet", true))}><Play size={20} />Play</button>
-        <button onClick={async () => setDevices(devices ? null : await invoke<string[]>("audio_devices"))}><Settings2 size={20} />Devices</button>
+        <button className={voice.kind === "broadcast" ? "live" : ""} onClick={() => setVoice(voice.kind === "broadcast" ? { kind: "none" } : { kind: "broadcast" })}><Megaphone size={20} />{t("rp.broadcast")}</button>
+        <button className={recording ? "on" : ""} onClick={rec}><Mic size={20} />{recording ? t("common.stop") : t("rp.record")}</button>
+        <button onClick={() => (st().lastRecording ? openDialog("player", { path: st().lastRecording }) : toast(t("rp.nothingRec"), true))}><Play size={20} />{t("ui.play")}</button>
+        <button onClick={async () => setDevices(devices ? null : await invoke<string[]>("audio_devices"))}><Settings2 size={20} />{t("rp.devices")}</button>
       </div>
       {devices && (
         <div className="card" style={{ padding: 6, gap: 2 }}>
@@ -111,13 +112,13 @@ function Dock() {
               invoke("audio_input", { name: d }).catch(toastErr);
               saveCfg({ settings: { ...st().cfg!.settings, micDevice: d } });
               setDevices(null);
-            }}>{(settings.micDevice ?? null) === d ? "✓ " : "   "}{d ?? "System default microphone"}</button>
+            }}>{(settings.micDevice ?? null) === d ? "✓ " : "   "}{d ?? t("rp.defaultMic")}</button>
           ))}
         </div>
       )}
       <div className="sl">
-        <Volume2 size={16} /><input type="range" min={0} max={2} step={0.05} value={spk} onChange={(e) => gain("spkGain", +e.target.value)} aria-label="Speaker volume" />
-        <Mic size={16} /><input type="range" min={0} max={2} step={0.05} value={mic} onChange={(e) => gain("micGain", +e.target.value)} aria-label="Microphone volume" />
+        <Volume2 size={16} /><input type="range" min={0} max={2} step={0.05} value={spk} onChange={(e) => gain("spkGain", +e.target.value)} aria-label={t("rp.spkVol")} />
+        <Mic size={16} /><input type="range" min={0} max={2} step={0.05} value={mic} onChange={(e) => gain("micGain", +e.target.value)} aria-label={t("rp.micVol")} />
       </div>
       <Vu level={level} />
     </div>
@@ -131,21 +132,21 @@ export function RightPanel() {
   return (
     <aside className="side">
       <div className="side-head">
-        {panel !== "functions" && <button className="h" title="Back to functions" onClick={() => set({ panel: "functions" })}><ArrowLeft size={16} /></button>}
-        <HeadMenu title="Student view" icon={<LayoutGrid size={17} />} items={() => [["Icons", () => setView("icons"), view === "icons"], ["List", () => setView("list"), view === "list"], ["Screen thumbnails", () => setView("thumbs"), view === "thumbs"]]} />
-        <HeadMenu title="Management tools" icon={<Wrench size={17} />} items={() => [
-          ["Add computers…", () => openDialog("pairing")],
-          ["Synchronize students' system time", () => send("all", { t: "time", ms: Date.now() })],
-          ["Customize toolbar…", () => openDialog("toolbar")],
-          ["Reset student admin password…", async () => {
+        {panel !== "functions" && <button className="h" title={t("rp.back")} onClick={() => set({ panel: "functions" })}><ArrowLeft size={16} /></button>}
+        <HeadMenu title={t("rp.view")} icon={<LayoutGrid size={17} />} items={() => [[t("rp.icons"), () => setView("icons"), view === "icons"], [t("rp.list"), () => setView("list"), view === "list"], [t("rp.thumbs"), () => setView("thumbs"), view === "thumbs"]]} />
+        <HeadMenu title={t("rp.mgmt")} icon={<Wrench size={17} />} items={() => [
+          [t("rp.addComp"), () => openDialog("pairing")],
+          [t("rp.syncTime"), () => send("all", { t: "time", ms: Date.now() })],
+          [t("rp.customize"), () => openDialog("toolbar")],
+          [t("rp.resetAdmin"), async () => {
             const ids = targets(true);
-            if (!ids.length) return toast("Select students first", true);
-            const pw = await prompt("Student admin password", { label: `New administrator password for ${ids.length} student(s)`, password: true });
+            if (!ids.length) return toast(t("rp.selFirst"), true);
+            const pw = await prompt(t("rp.adminPw"), { label: t("rp.adminPwFor", { count: ids.length }), password: true });
             if (pw != null) send(ids, { t: "set_admin", password: pw });
           }],
         ]} />
-        <button className="h" title="Settings" onClick={() => openDialog("settings")}><Settings2 size={17} /></button>
-        <span className="title">{TITLES[panel] ?? ""}</span>
+        <button className="h" title={t("rp.settings")} onClick={() => openDialog("settings")}><Settings2 size={17} /></button>
+        <span className="title">{TITLES()[panel] ?? ""}</span>
       </div>
       <div className="side-body">
         {panel === "functions" && <Functions />}

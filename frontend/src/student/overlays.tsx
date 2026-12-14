@@ -4,6 +4,7 @@ import { invoke, pickFile } from "../shared/tauri";
 import { letter } from "../shared/exam";
 import { toast, useInterval } from "../shared/ui";
 import { S, set, st, toTeacher } from "./state";
+import { t } from "../shared/i18n";
 
 /** Pop-ups that can appear over any view. */
 export function Overlays() {
@@ -13,7 +14,7 @@ export function Overlays() {
 function Pop({ title, icon, onClose, children }: { title: string; icon?: React.ReactNode; onClose?: () => void; children: React.ReactNode }) {
   return (
     <div className="s-pop">
-      <header>{icon}<b className="grow">{title}</b>{onClose && <button className="x" onClick={onClose} aria-label="Close"><X size={16} /></button>}</header>
+      <header>{icon}<b className="grow">{title}</b>{onClose && <button className="x" onClick={onClose} aria-label={t("common.close")}><X size={16} /></button>}</header>
       <div className="body">{children}</div>
     </div>
   );
@@ -30,9 +31,9 @@ function Notice() {
   const left = n.secs ? Math.ceil(n.secs - (Date.now() - n.at) / 1000) : 0;
   return (
     <div className="s-modal">
-      <Pop title="Notice from your teacher" icon={<BellRing size={16} />} onClose={() => set({ notice: null })}>
+      <Pop title={t("so.notice")} icon={<BellRing size={16} />} onClose={() => set({ notice: null })}>
         <div style={{ whiteSpace: "pre-wrap", fontSize: 16 }}>{n.text}</div>
-        <div className="row"><span className="muted small">{left > 0 ? `Closes in ${left} s` : ""}</span><span className="spacer" /><button className="btn" onClick={() => set({ notice: null })}>OK</button></div>
+        <div className="row"><span className="muted small">{left > 0 ? t("so.closesIn", { n: left }) : ""}</span><span className="spacer" /><button className="btn" onClick={() => set({ notice: null })}>{t("common.ok")}</button></div>
       </Pop>
     </div>
   );
@@ -46,21 +47,21 @@ function Chat() {
   useEffect(() => { end.current?.scrollIntoView(); }, [log, open]);
   if (!open) return null;
   const go = () => {
-    const t = text.trim();
-    if (!t) return;
-    toTeacher({ t: "chat", text: t });
-    set((s) => ({ chat: [...s.chat, { me: true, from: "Me", text: t, ts: Date.now() }] }));
+    const msg = text.trim();
+    if (!msg) return;
+    toTeacher({ t: "chat", text: msg });
+    set((s) => ({ chat: [...s.chat, { me: true, from: t("so.me"), text: msg, ts: Date.now() }] }));
     setText("");
   };
   return (
     <div className="s-dock">
-      <Pop title="Messages" icon={<MessageSquare size={16} />} onClose={() => set({ chatOpen: false })}>
+      <Pop title={t("tool.comm")} icon={<MessageSquare size={16} />} onClose={() => set({ chatOpen: false })}>
         <div className="list" style={{ height: 180, padding: 8 }}>
           {log.map((m, i) => <div key={i} style={{ textAlign: m.me ? "right" : "left", margin: "3px 0" }}><span className={"bubble" + (m.me ? " me" : "")}>{!m.me && <b>{m.from}: </b>}{m.text}</span></div>)}
           <div ref={end} />
         </div>
         <form className="row" onSubmit={(e) => (e.preventDefault(), go())}>
-          <input className="input grow" value={text} onChange={(e) => setText(e.target.value)} placeholder="Message your teacher…" autoFocus />
+          <input className="input grow" value={text} onChange={(e) => setText(e.target.value)} placeholder={t("so.msgPh")} autoFocus />
           <button className="btn" disabled={!st().teacher}><Send size={14} /></button>
         </form>
       </Pop>
@@ -85,24 +86,24 @@ function Quiz() {
     toTeacher({ t: "quiz_answer", value });
     setSent(true);
   };
-  const title = { buzz: "Buzzer", choice: "Quick question", oral: "Oral answer", write: "Write your answer" }[q.kind as string] ?? "Exercise";
+  const title = { buzz: t("exr.buzz"), choice: t("so.quick"), oral: t("exr.oral"), write: t("so.write") }[q.kind as string] ?? t("so.exercise");
   return (
     <div className="s-modal">
       <Pop title={title} icon={<BellRing size={16} />}>
         {q.text && <div style={{ whiteSpace: "pre-wrap", fontSize: 15 }}>{q.text}</div>}
         {res ? (
-          <div className="s-card">{res.correct?.length ? <>Correct answer: <b>{res.correct.map(letter).join(", ")}</b>{sent && <> — you answered <b>{sel.map(letter).join(", ") || "—"}</b> {JSON.stringify([...sel].sort()) === JSON.stringify([...res.correct].sort()) ? "✓" : "✗"}</>}</> : "Time is up."}</div>
-        ) : sent ? <div className="s-card">✓ Answer sent</div>
+          <div className="s-card">{res.correct?.length ? <>{t("so.correct")} <b>{res.correct.map(letter).join(", ")}</b>{sent && <> — {t("so.youAnswered")} <b>{sel.map(letter).join(", ") || "—"}</b> {JSON.stringify([...sel].sort()) === JSON.stringify([...res.correct].sort()) ? "✓" : "✗"}</>}</> : t("so.timeUp")}</div>
+        ) : sent ? <div className="s-card">{t("so.sent")}</div>
           : q.kind === "buzz" ? <button className="btn buzz" onClick={() => { toTeacher({ t: "buzz" }); setSent(true); }}>BUZZ!</button>
           : q.kind === "choice" ? (
             <>
               <div className="row wrap">{Array.from({ length: q.n ?? 4 }, (_, i) => <button key={i} className={"btn big" + (sel.includes(i) ? "" : " ghost")} onClick={() => setSel(sel.includes(i) ? sel.filter((x) => x !== i) : [...sel, i])}>{letter(i)}</button>)}</div>
-              <button className="btn" disabled={!sel.length} onClick={() => answer(sel)}><Send size={14} />Send</button>
+              <button className="btn" disabled={!sel.length} onClick={() => answer(sel)}><Send size={14} />{t("dl.send")}</button>
             </>
           ) : q.kind === "write" ? (
             <>
               <textarea className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
-              <button className="btn" disabled={!text.trim()} onClick={() => answer(text.trim())}><Send size={14} />Send</button>
+              <button className="btn" disabled={!text.trim()} onClick={() => answer(text.trim())}><Send size={14} />{t("dl.send")}</button>
             </>
           ) : (
             <div className="row">
@@ -111,8 +112,8 @@ function Quiz() {
                 const p = rec;
                 setRec(null);
                 invoke("upload", { path: p, kind: "Exercise", meta: {} }).then(() => setSent(true), (e) => toast(String(e), true));
-              }}><Square size={14} />Stop and send</button>
-                : <button className="btn" onClick={async () => setRec(await invoke<string>("rec_start", { name: `exercise-${Date.now()}.wav` }).catch(() => null))}><Circle size={14} />Record answer</button>}
+              }}><Square size={14} />{t("so.stopSend")}</button>
+                : <button className="btn" onClick={async () => setRec(await invoke<string>("rec_start", { name: `exercise-${Date.now()}.wav` }).catch(() => null))}><Circle size={14} />{t("so.recAnswer")}</button>}
             </div>
           )}
       </Pop>
@@ -130,11 +131,11 @@ function RollCall() {
   if (!r) return null;
   return (
     <div className="s-modal">
-      <Pop title="Roll call — sign in">
+      <Pop title={t("so.rollcall")}>
         <form className="col" onSubmit={(e) => { e.preventDefault(); toTeacher({ t: "rollcall", name, sid }); toTeacher({ t: "login", name, sid }); set({ rollcall: null }); }}>
-          <label className="field">Name<input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></label>
-          <label className="field">Student ID<input className="input" value={sid} onChange={(e) => setSid(e.target.value)} /></label>
-          <button className="btn" disabled={!name.trim()}>I'm here</button>
+          <label className="field">{t("st.name")}<input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></label>
+          <label className="field">{t("dl.sid")}<input className="input" value={sid} onChange={(e) => setSid(e.target.value)} /></label>
+          <button className="btn" disabled={!name.trim()}>{t("so.here")}</button>
         </form>
       </Pop>
     </div>
@@ -148,11 +149,11 @@ function Logon() {
   if (!on) return null;
   return (
     <div className="s-modal">
-      <Pop title="Sign in to the class" onClose={() => set({ logon: false })}>
+      <Pop title={t("so.signIn")} onClose={() => set({ logon: false })}>
         <form className="col" onSubmit={(e) => { e.preventDefault(); toTeacher({ t: "login", name, sid }); set({ logon: false, offline: false }); }}>
-          <label className="field">Name<input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></label>
-          <label className="field">Student ID<input className="input" value={sid} onChange={(e) => setSid(e.target.value)} /></label>
-          <button className="btn" disabled={!name.trim()}>Sign in</button>
+          <label className="field">{t("st.name")}<input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></label>
+          <label className="field">{t("dl.sid")}<input className="input" value={sid} onChange={(e) => setSid(e.target.value)} /></label>
+          <button className="btn" disabled={!name.trim()}>{t("app.signIn")}</button>
         </form>
       </Pop>
     </div>
@@ -169,15 +170,15 @@ function Leader() {
   const can = (p: string) => l.perms.includes(p);
   return (
     <div className="s-dock left">
-      <Pop title={`Group leader — ${l.name}`} icon={<Crown size={16} />}>
+      <Pop title={t("so.leader", { name: l.name })} icon={<Crown size={16} />}>
         <div className="row wrap">
-          {can("screen") && <button className={"btn sm" + (cast ? " on" : " ghost")} onClick={() => { toTeacher({ t: "leader_cast", on: !cast }); setCast(!cast); }}><MonitorUp size={13} />{cast ? "Stop showing screen" : "Show my screen"}</button>}
-          {can("voice") && <button className={"btn sm" + (voice ? " on" : " ghost")} onClick={() => { toTeacher({ t: "leader_voice", on: !voice }); setVoice(!voice); }}><Mic size={13} />{voice ? "Stop talking" : "Talk to group"}</button>}
-          {can("files") && <button className="btn sm ghost" onClick={async () => { const p = await pickFile(); if (p) invoke("upload", { path: p, kind: "Group", meta: {} }).then(() => toast("Sent to your group"), (e) => toast(String(e), true)); }}>Send file</button>}
+          {can("screen") && <button className={"btn sm" + (cast ? " on" : " ghost")} onClick={() => { toTeacher({ t: "leader_cast", on: !cast }); setCast(!cast); }}><MonitorUp size={13} />{cast ? t("so.stopShow") : t("so.show")}</button>}
+          {can("voice") && <button className={"btn sm" + (voice ? " on" : " ghost")} onClick={() => { toTeacher({ t: "leader_voice", on: !voice }); setVoice(!voice); }}><Mic size={13} />{voice ? t("so.stopTalk") : t("so.talk")}</button>}
+          {can("files") && <button className="btn sm ghost" onClick={async () => { const p = await pickFile(); if (p) invoke("upload", { path: p, kind: "Group", meta: {} }).then(() => toast(t("so.sentGroup")), (e) => toast(String(e), true)); }}>{t("so.sendFile")}</button>}
         </div>
         {can("message") && (
           <form className="row" onSubmit={(e) => { e.preventDefault(); if (text.trim()) toTeacher({ t: "leader_msg", text: text.trim() }); setText(""); }}>
-            <input className="input grow" value={text} onChange={(e) => setText(e.target.value)} placeholder="Message your group…" />
+            <input className="input grow" value={text} onChange={(e) => setText(e.target.value)} placeholder={t("so.groupPh")} />
             <button className="btn sm"><Send size={13} /></button>
           </form>
         )}
