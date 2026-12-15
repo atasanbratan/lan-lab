@@ -2,8 +2,11 @@
 //! (debug build) with `LANLAB_VENDOR_PUB` = a test key and `LANLAB_UPDATE_DRYRUN=1`, a fake teacher,
 //! and a tiny HTTP server serving a dummy installer.
 //!
-//! Harness copied from tests/studentd.rs (same serialization and timing conventions). IPC profiles 18-20
-//! (studentd caps LANLAB_PROFILE at 20), never colliding with that file's 10-17.
+//! Also stage 5 hardening of the service (stage1.md §2.2/§2.3): admin-check throttling, legacy admin hash
+//! re-hashing, damaged studentd.json quarantine; and stage3 §4 version-bound signatures / one update at a time.
+//!
+//! Harness copied from tests/studentd.rs (same serialization and timing conventions). IPC profiles 18-20 and
+//! 5-9 (studentd caps LANLAB_PROFILE at 20), never colliding with that file's 10-17.
 #![allow(dead_code)]
 
 use anyhow::{anyhow, ensure, Context, Result};
@@ -64,10 +67,18 @@ struct Service {
 
 impl Service {
     fn start(profile: u8, envs: &[(&str, &str)]) -> Result<Service> {
+        Self::start_seeded(profile, envs, None)
+    }
+
+    /// `seed`: bytes written to studentd.json before the service starts.
+    fn start_seeded(profile: u8, envs: &[(&str, &str)], seed: Option<&[u8]>) -> Result<Service> {
         let bin = service_bin();
         let dir = std::env::temp_dir().join(format!("lanlab-e2e-upd-{}-{profile}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
+        if let Some(b) = seed {
+            std::fs::write(dir.join("studentd.json"), b)?;
+        }
         let mut child = Command::new(&bin)
             .arg("console")
             .env("LANLAB_STUDENTD_DIR", &dir)
@@ -507,6 +518,120 @@ async fn not_newer_version_refused() {
         assert_refused(&s.update(&own, &sig).await?, "same version as the service");
         let r = s.update("99.0.0", &sig).await?;
         assert_eq!(r["ok"], true, "newer version with same sig: {r}");
+        Ok(())
+    })
+    .await
+}
+
+/// stage3 §4: the signature binds the version; one signed for 98.0.0 is refused when offered as 99.0.0.
+#[tokio::test]
+async fn signature_for_another_version_refused() {
+    run(async {
+        let mut s = setup(5).await?;
+        let sig98 = sign_file(&s.body, "98.0.0", &s.sk).unwrap();
+        assert_refused(&s.update("99.0.0", &sig98).await?, "signature made for version 98.0.0");
+        let r = s.update("98.0.0", &sig98).await?;
+        assert_eq!(r["ok"], true, "same signature with its own version: {r}");
+        Ok(())
+    })
+    .await
+}
+
+/// stage3 §4 "one update at a time": two concurrent update messages both get a reply (no hang, no lost reply).
+#[tokio::test]
+async fn two_concurrent_updates_both_answered() {
+    run(async {
+        let mut s = setup(6).await?;
+        let sig = s.good_sig();
+        let bad = sign_file(&s.body, "98.0.0", &s.sk).unwrap();
+        for g in [&sig, &bad] {
+            s.sess.send(json!({"t": "update", "version": "99.0.0", "url": s.url, "sig": g, "name": NAME}), &[]);
+        }
+        let a = recv_t(&mut s.sess.rx, "update_r", secs(30)).await?.msg;
+        let b = recv_t(&mut s.sess.rx, "update_r", secs(30)).await.context("second concurrent update never answered")?.msg;
+        let mut oks = [a["ok"] == true, b["ok"] == true];
+        oks.sort();
+        assert_eq!(oks, [false, true], "expected one accepted and one refused: {a} / {b}");
+        // and the service still handles a later one
+        let r = s.update("99.0.0", &sig).await?;
+        assert_eq!(r["ok"], true, "update after concurrent pair: {r}");
+        Ok(())
+    })
+    .await
+}
+
+/// stage1 §2.3: admin checks run one at a time and a wrong password holds the turn 1 s.
+#[tokio::test]
+async fn wrong_admin_password_checks_are_throttled() {
+    run(async {
+        let svc = Service::start(7, &[])?;
+        let mut agent = Agent::connect(&svc).await?;
+        let t0 = Instant::now();
+        for i in 0..3 {
+            agent.send(json!({"t": "svc_check_admin", "password": format!("wrong{i}")}), &[]).await?;
+        }
+        for _ in 0..3 {
+            let r = recv_t(&mut agent.rx, "svc_check_admin_r", secs(20)).await?.msg;
+            assert_eq!(r["ok"], false, "wrong password accepted: {r}");
+        }
+        let took = t0.elapsed();
+        assert!(took >= Duration::from_millis(2800), "3 concurrent wrong admin checks took only {took:?}, want >= ~3 s");
+        let t1 = Instant::now();
+        let r = agent.call(json!({"t": "svc_check_admin", "password": ""})).await?;
+        assert_eq!(r["ok"], true, "correct (default empty) password refused after wrong ones: {r}");
+        assert!(t1.elapsed() < Duration::from_millis(900) * slow(), "correct check should not be held 1 s: {:?}", t1.elapsed());
+        Ok(())
+    })
+    .await
+}
+
+/// stage1 §1.1/§2.2: an old bare SHA-256 admin hash still verifies and is rewritten to scrypt1$ on success.
+#[tokio::test]
+async fn legacy_admin_hash_verifies_and_is_rehashed() {
+    run(async {
+        // SHA-256("e2esalt0123456|oldpw"), the pre-stage-5 format
+        const OLD: &str = "cd1adda8034258acc2c5a9814f3e67921966464d089f0341af1291e4ca1f5c7d";
+        let seed = json!({"key": "", "salt": "e2esalt0123456", "admin": OLD, "allowCommands": true});
+        let svc = Service::start_seeded(8, &[], Some(seed.to_string().as_bytes()))?;
+        assert_eq!(svc.config()["admin"], OLD, "old hash must survive startup untouched");
+        let mut agent = Agent::connect(&svc).await?;
+        let r = agent.call(json!({"t": "svc_check_admin", "password": "wrong"})).await?;
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(svc.config()["admin"], OLD, "failed check must not rewrite the hash");
+        let r = agent.call(json!({"t": "svc_check_admin", "password": "oldpw"})).await?;
+        assert_eq!(r["ok"], true, "old-format admin hash no longer verifies: {r}");
+        let cfg = svc.config();
+        let new = cfg["admin"].as_str().unwrap_or("");
+        assert!(new.starts_with("scrypt1$"), "admin hash not rewritten to scrypt1$ after success: {cfg}");
+        assert_eq!(cfg["salt"], "e2esalt0123456", "salt must be kept");
+        assert!(labcore::auth::verify_password("e2esalt0123456", "oldpw", new));
+        let r = agent.call(json!({"t": "svc_check_admin", "password": "oldpw"})).await?;
+        assert_eq!(r["ok"], true, "re-hashed password must still verify: {r}");
+        Ok(())
+    })
+    .await
+}
+
+/// stage1 §2.2: a damaged studentd.json is kept as studentd.json.bad-<secs>; the service starts with defaults.
+#[tokio::test]
+async fn damaged_config_quarantined_and_defaults_used() {
+    run(async {
+        let junk: &[u8] = b"{\"key\": \"0123\", \"admin\": oops";
+        let svc = Service::start_seeded(9, &[], Some(junk))?;
+        let bad: Vec<PathBuf> = std::fs::read_dir(&svc.dir)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("studentd.json.bad-"))
+            .collect();
+        assert_eq!(bad.len(), 1, "expected one studentd.json.bad-* in {}", svc.dir.display());
+        assert_eq!(std::fs::read(&bad[0])?, junk, "quarantined file must hold the original bytes");
+        let cfg = svc.config();
+        assert!(cfg.is_object(), "service must write a fresh, valid studentd.json");
+        assert_eq!(cfg["key"], "", "defaults: unpaired");
+        assert!(cfg["admin"].as_str().unwrap_or("").starts_with("scrypt1$"), "default admin hash: {cfg}");
+        let mut agent = Agent::connect(&svc).await?;
+        assert_eq!(agent.state().await?["paired"], false);
+        let r = agent.call(json!({"t": "svc_check_admin", "password": ""})).await?;
+        assert_eq!(r["ok"], true, "default empty admin password: {r}");
         Ok(())
     })
     .await

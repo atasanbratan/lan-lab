@@ -252,7 +252,7 @@ impl MediaKey {
 
     /// Take the key from a `media_key` message; false (key unchanged) unless exactly 64 hex chars.
     pub fn set_hex(&self, h: &str) -> bool {
-        if h.len() != 64 || !h.is_ascii() {
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
             return false;
         }
         let mut k = [0u8; 32];
