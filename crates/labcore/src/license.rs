@@ -155,14 +155,22 @@ pub fn verify_license(text: &str, public_key_hex: &str) -> Result<License> {
     Ok(f.license)
 }
 
-/// Hex Ed25519 signature of SHA-256(bytes).
-pub fn sign_file(bytes: &[u8], secret_key_hex: &str) -> Result<String> {
-    Ok(hex(&signing_key(secret_key_hex)?.sign(&Sha256::digest(bytes)).to_bytes()))
+/// Signed message of a release file: SHA-256(bytes) || version (UTF-8), so a package can't be replayed
+/// under another (higher) version number.
+fn file_message(bytes: &[u8], version: &str) -> Vec<u8> {
+    let mut m = Sha256::digest(bytes).to_vec();
+    m.extend_from_slice(version.trim().as_bytes());
+    m
 }
 
-pub fn verify_file(bytes: &[u8], sig_hex: &str, public_key_hex: &str) -> bool {
+/// Hex Ed25519 signature of SHA-256(bytes) || version.
+pub fn sign_file(bytes: &[u8], version: &str, secret_key_hex: &str) -> Result<String> {
+    Ok(hex(&signing_key(secret_key_hex)?.sign(&file_message(bytes, version)).to_bytes()))
+}
+
+pub fn verify_file(bytes: &[u8], version: &str, sig_hex: &str, public_key_hex: &str) -> bool {
     match (verifying_key(public_key_hex), sig_of(sig_hex)) {
-        (Ok(k), Some(s)) => k.verify_strict(&Sha256::digest(bytes), &s).is_ok(),
+        (Ok(k), Some(s)) => k.verify_strict(&file_message(bytes, version), &s).is_ok(),
         _ => false,
     }
 }
@@ -273,8 +281,9 @@ mod selfcheck {
         let txt = sign_license(&lic, &sk).unwrap();
         assert_eq!(verify_license(&txt, &pk).unwrap(), lic);
         assert!(verify_license(&txt.replace("30", "31"), &pk).is_err());
-        let s = sign_file(b"abc", &sk).unwrap();
-        assert!(verify_file(b"abc", &s, &pk) && !verify_file(b"abd", &s, &pk));
+        let s = sign_file(b"abc", "1.2.0", &sk).unwrap();
+        assert!(verify_file(b"abc", "1.2.0", &s, &pk) && !verify_file(b"abd", "1.2.0", &s, &pk));
+        assert!(!verify_file(b"abc", "9.2.0", &s, &pk), "signature replayed under another version");
         assert!(is_machine_code(&machine_code()));
         assert!(parse_date("2026-1-02").is_none() && parse_date("2026-02-30").is_none());
         let t = TrialState { first_run: "2026-01-01".into(), last_seen: "2026-01-03".into() };

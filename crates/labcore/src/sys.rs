@@ -498,26 +498,34 @@ impl Filter {
 
 /// Below the service IPC ports (47830 + profile).
 const PROXY_PORT: u16 = 47829;
-static URL_FILTER: OnceLock<Arc<Mutex<Filter>>> = OnceLock::new();
+static URL_FILTER: Mutex<Option<Arc<Mutex<Filter>>>> = Mutex::new(None);
 
 /// Apply a web filter: starts a local filtering proxy and points the system proxy at it.
+/// Err if the proxy port is taken (e.g. by a student's own program posing as the filter).
 pub fn set_url_filter(f: Filter) -> Result<()> {
     let enable = f.mode != "allow";
-    let shared = URL_FILTER.get_or_init(|| {
+    let mut g = URL_FILTER.lock().unwrap();
+    if g.is_none() && enable {
+        let l = TcpListener::bind(("127.0.0.1", PROXY_PORT)).with_context(|| format!("web filter: local port {PROXY_PORT} is in use"))?;
         let s = Arc::new(Mutex::new(Filter::default()));
-        let s2 = s.clone();
-        std::thread::spawn(move || proxy_server(s2));
-        s
-    });
-    *shared.lock().unwrap() = f;
+        let (s2, s3) = (s.clone(), s.clone());
+        std::thread::spawn(move || proxy_server(l, s2));
+        // the student can switch the system proxy off: put it back while the filter is on
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if s3.lock().unwrap().mode != "allow" {
+                set_system_proxy(true).ok();
+            }
+        });
+        *g = Some(s);
+    }
+    if let Some(s) = g.as_ref() {
+        *s.lock().unwrap() = f;
+    }
     set_system_proxy(enable)
 }
 
-fn proxy_server(filter: Arc<Mutex<Filter>>) {
-    let Ok(l) = TcpListener::bind(("127.0.0.1", PROXY_PORT)) else {
-        eprintln!("proxy port busy");
-        return;
-    };
+fn proxy_server(l: TcpListener, filter: Arc<Mutex<Filter>>) {
     for c in l.incoming().flatten() {
         let f = filter.clone();
         std::thread::spawn(move || {
@@ -624,6 +632,7 @@ pub fn set_process_filter(f: Filter) {
         std::thread::spawn(move || {
             let mut sys = sysinfo::System::new();
             let me = sysinfo::get_current_pid().ok();
+            let own_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
             loop {
                 std::thread::sleep(Duration::from_secs(2));
                 let f = s2.lock().unwrap().clone();
@@ -641,11 +650,14 @@ pub fn set_process_filter(f: Filter) {
                         }
                     }
                     let base = name.trim_end_matches(".exe");
+                    // names are only trusted for programs a student cannot have put there
+                    let exe = p.exe();
+                    let system = exe.is_some_and(in_system_dir);
+                    let ours = exe.and_then(Path::parent).is_some_and(|d| own_dir.as_deref() == Some(d));
                     if Some(*pid) == me
                         || p.parent() == me
-                        || KEEP.contains(&base)
-                        || KEEP_PREFIX.iter().any(|k| base.starts_with(k))
-                        || base.starts_with("lanlab")
+                        || (system && (KEEP.contains(&base) || KEEP_PREFIX.iter().any(|k| base.starts_with(k))))
+                        || (ours && base.starts_with("lanlab"))
                     {
                         continue;
                     }
@@ -661,6 +673,37 @@ pub fn set_process_filter(f: Filter) {
         s
     });
     *shared.lock().unwrap() = f;
+}
+
+/// Is `exe` inside an admin-only system directory? Windows: the Windows and Program Files folders (the
+/// WebView2 runtime lives in the latter), from the shell rather than env vars a user can override.
+#[cfg(windows)]
+fn in_system_dir(exe: &Path) -> bool {
+    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Windows};
+    static DIRS: OnceLock<Vec<String>> = OnceLock::new();
+    let dirs = DIRS.get_or_init(|| {
+        [FOLDERID_Windows, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]
+            .iter()
+            .filter_map(|id| {
+                let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+                // SAFETY: valid GUID pointer and out pointer; on success `p` is a NUL-terminated string
+                // (deliberately never freed: three strings, once per process).
+                if unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) } != 0 || p.is_null() {
+                    return None;
+                }
+                let n = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
+                let d = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
+                Some(format!("{}\\", d.trim_end_matches('\\').to_lowercase()))
+            })
+            .collect()
+    });
+    let e = exe.to_string_lossy().to_lowercase();
+    dirs.iter().any(|d| e.starts_with(d.as_str()))
+}
+
+#[cfg(unix)]
+fn in_system_dir(exe: &Path) -> bool {
+    ["/usr", "/bin", "/sbin", "/lib", "/lib64"].iter().any(|d| exe.starts_with(d))
 }
 
 // ---------- files ----------
@@ -710,6 +753,40 @@ pub fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, u64)) -> R
     Ok(())
 }
 
+/// Replace `path` via `<path>.tmp` + fsync + rename: a crash leaves the old or the new file, never a torn one.
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    if let Some(d) = path.parent() {
+        std::fs::File::open(d).and_then(|d| d.sync_all()).ok();
+    }
+    Ok(())
+}
+
+/// Parse a JSON config file. Missing → None. A file that does not parse is kept as `<name>.bad-<unix secs>`
+/// (and logged) so the caller's defaults never silently overwrite it.
+pub fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = std::fs::read(path).ok()?;
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let mut bad = path.as_os_str().to_owned();
+            bad.push(format!(".bad-{secs}"));
+            let moved = std::fs::rename(path, &bad);
+            crate::diag::log(&format!("{} is damaged ({e}); moved to {} ({moved:?}), starting with defaults", path.display(), Path::new(&bad).display()));
+            None
+        }
+    }
+}
+
 /// Keep only a plain file name (drops directories, `..`, drive letters).
 pub fn safe_name(name: &str) -> String {
     let n = name.rsplit(['/', '\\']).next().unwrap_or("").replace(':', "_");
@@ -746,6 +823,22 @@ mod tests {
         let p = Filter { mode: "black".into(), list: vec!["notepad.exe".into()] };
         assert!(!p.allows_process("Notepad.exe"));
         assert!(p.allows_process("calc.exe"));
+    }
+    #[test]
+    fn atomic_config_files() {
+        let d = std::env::temp_dir().join(format!("lanlab-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("c.json");
+        write_atomic(&p, b"{\"a\":1}").unwrap();
+        write_atomic(&p, b"{\"a\":2}").unwrap();
+        assert_eq!(load_json::<Value>(&p).unwrap()["a"], 2);
+        assert!(load_json::<Value>(&d.join("missing.json")).is_none());
+        std::fs::write(&p, b"{torn").unwrap();
+        assert!(load_json::<Value>(&p).is_none() && !p.exists(), "damaged file must be moved aside");
+        let bad: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("c.json.bad-")).collect();
+        assert_eq!(bad.len(), 1);
+        assert_eq!(std::fs::read(bad[0].path()).unwrap(), b"{torn");
+        std::fs::remove_dir_all(&d).ok();
     }
     #[test]
     fn paths_cannot_escape() {

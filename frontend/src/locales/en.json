@@ -840,6 +840,7 @@
   "rs.badLicense": "Not a valid LanLab license: {error}",
   "rs.wrongMachine": "This license is for computer {lic}, but this computer's code is {machine}",
   "rs.nettestFailed": "Network test failed: {error}",
+  "rs.sendSkipped": "Not sent to {n} computer(s): their connection is busy. Try again in a moment.",
   "sj.joined": "Joined {room}",
   "sj.title": "Join a classroom",
   "sj.hint": "Choose your classroom, then type the 6-digit PIN your teacher shows in “Add computers”.",

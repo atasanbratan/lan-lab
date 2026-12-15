@@ -96,7 +96,7 @@ impl St {
         if let Some(d) = self.cfg_path.parent() {
             std::fs::create_dir_all(d).map_err(er)?;
         }
-        std::fs::write(&self.cfg_path, serde_json::to_vec_pretty(&*c).map_err(er)?).map_err(er)
+        sys::write_atomic(&self.cfg_path, &serde_json::to_vec_pretty(&*c).map_err(er)?).map_err(er)
     }
     fn engines(&self) -> Res<&Engines> {
         self.engines.get().ok_or_else(|| "not logged in".into())
@@ -282,11 +282,15 @@ async fn login(app: AppHandle, user: String, password: String, course: String, t
         let mut c = st.cfg.lock().unwrap();
         let salt = c["salt"].as_str().unwrap_or("").to_string();
         let acc = c["accounts"]
-            .as_array()
-            .and_then(|a| a.iter().find(|a| a["name"] == user.as_str() && a["disabled"] != true))
-            .filter(|a| a["hash"].as_str() == Some(&auth::hash_password(&salt, &password)))
-            .cloned()
+            .as_array_mut()
+            .and_then(|a| a.iter_mut().find(|a| a["name"] == user.as_str() && a["disabled"] != true))
+            .filter(|a| auth::verify_password(&salt, &password, a["hash"].as_str().unwrap_or("")))
             .ok_or_else(|| tr("rs.wrongLogin", &[]))?;
+        // old single-SHA-256 hash: upgrade now that we know the password (saved below)
+        if !auth::hash_is_current(acc["hash"].as_str().unwrap_or("")) {
+            acc["hash"] = json!(auth::hash_password(&salt, &password));
+        }
+        let acc = acc.clone();
         c["course"] = json!(course);
         c["teacher"] = json!(teacher);
         let last = c["channel"].as_u64().and_then(|n| u8::try_from(n).ok()).filter(|&n| n > 0);
@@ -579,18 +583,25 @@ fn receive_upload(app: &AppHandle, id: &str, f: &net::Frame) -> anyhow::Result<(
 
 // ---------------- sending ----------------
 
+/// `{reached, skipped, warning?}`: a student whose queue is full (or just disconnected) is skipped, not waited for.
 #[tauri::command]
-fn send(st: State<St>, ids: Vec<String>, msg: Value) -> Res<usize> {
+fn send(st: State<St>, ids: Vec<String>, msg: Value) -> Res<Value> {
     if !msg["t"].is_string() {
         return Err("message without type".into());
     }
     let empty: net::Bin = Arc::default();
     let t = st.targets(&ids);
-    for tx in &t {
-        tx.try_send((msg.clone(), empty.clone())).ok();
+    let reached = t.iter().filter(|tx| tx.try_send((msg.clone(), empty.clone())).is_ok()).count();
+    let skipped = t.len() - reached;
+    if skipped > 0 {
+        logln!("{} not delivered to {skipped} of {} students (queue full)", msg["t"], t.len());
+        return Ok(json!({"reached": reached, "skipped": skipped, "warning": tr("rs.sendSkipped", &[("n", &skipped.to_string())])}));
     }
-    Ok(t.len())
+    Ok(json!({"reached": reached, "skipped": 0}))
 }
+
+/// File chunks leave this many queue slots free for control messages (`send` never waits).
+const XFER_HEADROOM: usize = 32;
 
 fn walk(p: &Path, rel: String, out: &mut Vec<(PathBuf, String, u64)>) {
     if p.is_dir() {
@@ -629,6 +640,9 @@ fn send_files(app: AppHandle, st: State<St>, ids: Vec<String>, paths: Vec<String
                 let msg = json!({"t": "file", "tid": t, "rel": rel, "size": size, "off": off, "last": last, "dest": dest, "open": open});
                 let bin: net::Bin = Arc::new(buf);
                 for tx in &txs {
+                    while tx.capacity() < XFER_HEADROOM && !tx.is_closed() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
                     tx.send((msg.clone(), bin.clone())).await.ok();
                 }
                 off += n as u64;
@@ -774,7 +788,7 @@ fn license_load(app: AppHandle, st: State<St>, path: String) -> Res<Value> {
         return Err(tr("rs.wrongMachine", &[("lic", &lic.machine), ("machine", &machine)]));
     }
     std::fs::create_dir_all(cfg_dir()).map_err(er)?;
-    std::fs::write(cfg_dir().join("license.lic"), text).map_err(er)?;
+    sys::write_atomic(&cfg_dir().join("license.lic"), text.as_bytes()).map_err(er)?;
     let v = st.refresh_license();
     app.emit("license", &v).ok();
     Ok(v)
@@ -807,6 +821,7 @@ async fn update_check(url: String) -> Res<Value> {
 async fn update_download(url: String) -> Res<Value> {
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Value> {
         let latest = fetch_json(&url)?;
+        let ver = latest["version"].as_str().unwrap_or("");
         let dir = docs_dir("Updates");
         std::fs::create_dir_all(&dir)?;
         for key in ["student-windows", "student-linux"] {
@@ -815,7 +830,7 @@ async fn update_download(url: String) -> Res<Value> {
             let (path, sig) = (dir.join(&name), dir.join(format!("{name}.sig")));
             sys::download(u, &path, |_, _| {})?;
             sys::download(&format!("{u}.sig"), &sig, |_, _| {})?;
-            if !license::verify_file(&std::fs::read(&path)?, std::fs::read_to_string(&sig)?.trim(), license::vendor_public_key()) {
+            if !license::verify_file(&std::fs::read(&path)?, ver, std::fs::read_to_string(&sig)?.trim(), license::vendor_public_key()) {
                 std::fs::remove_file(&path).ok();
                 std::fs::remove_file(&sig).ok();
                 anyhow::bail!("{name}: bad signature, not saved");
@@ -1066,7 +1081,7 @@ fn main() {
     let cfg_path = cfg_dir().join("teacher.json");
     diag::init_log(&cfg_dir().join("teacher.log"), 5 << 20);
     logln!("LanLab Teacher {} starting", labcore::VERSION);
-    let mut cfg: Value = std::fs::read(&cfg_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(default_cfg);
+    let mut cfg: Value = sys::load_json(&cfg_path).unwrap_or_else(default_cfg);
     // stage-1 migration: short pre-encryption keys are replaced (students pair again)
     if cfg["key"].as_str().map_or(true, |k| k.len() < 64) {
         cfg["key"] = json!(auth::new_classroom_key());

@@ -75,7 +75,8 @@ jobs:
           fi
           # labcore links ALSA and libxdo
           sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libxdo-dev
-          cargo run -q -p labcore --example sign_release -- out/*.exe out/*.deb
+          # the signature covers the version students see in latest.json (the tag without its "v")
+          cargo run -q -p labcore --example sign_release -- --version "${TAG#v}" out/*.exe out/*.deb
       - name: latest.json
         run: |
           base="https://github.com/$RELEASES_REPO/releases/download/$TAG"

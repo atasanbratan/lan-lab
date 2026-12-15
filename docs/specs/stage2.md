@@ -7,6 +7,10 @@
 * Screen capture, thumbnails, broadcast receive, remote control input injection, audio capture/playback work on X11.
 * Service-side Linux actions (`device`, `time`, `power`, `power_timeouts`) work as root.
 * URL filter (system proxy via gsettings for the logged-in user) and process filter work from the agent.
+  `sys::set_url_filter` binds the proxy port (127.0.0.1:47829) itself and returns Err if it is in use (the teacher gets
+  `err`); while a filter is on, the system proxy setting is re-applied every 5 s. The process filter's built-in session
+  exemptions (explorer, gnome-shell, ...) apply only to executables under the Windows / Program Files folders (Windows)
+  or `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64` (Linux); `lanlab*` only to executables in the agent's own install folder.
 * If the session is Wayland, the agent shows a one-time notice "Screen features need the Xorg session — log out and
   pick 'Ubuntu on Xorg'" and reports `{"t":"warn","what":"wayland"}` to the teacher (teacher shows a badge on the tile).
 

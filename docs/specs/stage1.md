@@ -13,6 +13,10 @@ pub fn key_id(key: &str) -> String;            // first 16 hex chars of SHA-256(
 pub fn new_pin() -> String;                    // exactly 6 ASCII digits, uniformly random, may start with 0
 ```
 Existing `proof`, `verify`, `nonce`, `hash_password`, `random_key` keep working unchanged.
+Since stage 5 `hash_password(salt, pw)` returns `"scrypt1$" + hex(scrypt(pw, salt, log_n 14, r 8, p 1, 32 bytes))`;
+`verify_password(salt, pw, stored) -> bool` accepts that and the old bare-hex SHA-256 format, and
+`hash_is_current(stored) -> bool` is false for the old one. Teacher login and the student service re-hash an old-format
+hash on the next successful check.
 
 ### 1.2 Encrypted control channel — new module `labcore::secure`
 
@@ -113,6 +117,9 @@ it opens; after 3 failed attempts the PIN is replaced; each successful pairing i
 * Env `LANLAB_PROFILE=n` (n = 0..20) shifts the IPC port to `47830 + n` and is passed to the agent.
 * Config fields: `key` (classroom key, "" = unpaired), `room`, `teacher`, `name` (display name override), `salt`,
   `admin` (password hash, empty-password hash by default), `allowCommands` (bool, default true).
+* Config files (`studentd.json`, `teacher.json`, `license.lic`) are written with `sys::write_atomic` (temp file, fsync,
+  rename). A config that exists but does not parse is renamed to `<name>.bad-<unix seconds>` (logged) before defaults are
+  used (`sys::load_json`).
 
 ### 2.3 IPC (agent ↔ service)
 TCP `127.0.0.1:(47830 + profile)`, **plain** `net::write_frame`/`read_frame` frames. One agent at a time (a new agent
@@ -128,6 +135,9 @@ Agent → service, handled by the service (never forwarded):
 | `svc_unpair` | `admin` | `svc_unpair_r {ok, error?}` |
 | `svc_cfg_set` | `admin, patch{name?, allowCommands?, newAdmin?}` | `svc_cfg_set_r {ok, error?}` |
 | `svc_check_admin` | `password` | `svc_check_admin_r {ok}` |
+
+Admin password checks from the agent (`svc_pair` when paired, `svc_unpair`, `svc_cfg_set`, `svc_check_admin`,
+`svc_diag`) run one at a time; a wrong password holds that turn for 1 s before the reply.
 
 `state` = `{"paired":bool,"room":str,"teacherName":str,"connected":bool,"teacher":{name,course,ip,http}|null,"name":str,"host":str,"allowCommands":bool,"version":str}`.
 The service pushes `{"t":"svc_state", state}` (no `_r`) to the agent whenever it changes.

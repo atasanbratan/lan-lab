@@ -449,7 +449,7 @@ impl Setup {
     }
 
     fn good_sig(&self) -> String {
-        sign_file(&self.body, &self.sk).unwrap()
+        sign_file(&self.body, "99.0.0", &self.sk).unwrap()
     }
 }
 
@@ -477,12 +477,12 @@ async fn bad_signature_refused() {
     run(async {
         let mut s = setup(18).await?;
         let (other_sk, _) = generate_keypair();
-        let wrong_key = sign_file(&s.body, &other_sk).unwrap();
+        let wrong_key = sign_file(&s.body, "99.0.0", &other_sk).unwrap();
         assert_refused(&s.update("99.0.0", &wrong_key).await?, "signature by another key");
 
         let mut other = s.body.clone();
         other[0] ^= 1;
-        let wrong_bytes = sign_file(&other, &s.sk).unwrap();
+        let wrong_bytes = sign_file(&other, "99.0.0", &s.sk).unwrap();
         assert_refused(&s.update("99.0.0", &wrong_bytes).await?, "signature over other bytes");
 
         assert_refused(&s.update("99.0.0", "00").await?, "junk signature");

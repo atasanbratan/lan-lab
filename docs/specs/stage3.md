@@ -12,8 +12,9 @@ pub struct License { pub v: u8, pub id: String, pub customer: String, pub machin
                      pub students: u32, pub expires: Option<String> /* "YYYY-MM-DD", inclusive */, pub issued: String }
 pub fn sign_license(lic: &License, secret_key_hex: &str) -> anyhow::Result<String>; // .lic file text
 pub fn verify_license(text: &str, public_key_hex: &str) -> anyhow::Result<License>; // Err on bad sig / malformed
-pub fn sign_file(bytes: &[u8], secret_key_hex: &str) -> anyhow::Result<String>;     // hex Ed25519 sig of SHA-256(bytes)
-pub fn verify_file(bytes: &[u8], sig_hex: &str, public_key_hex: &str) -> bool;
+// hex Ed25519 sig of SHA-256(bytes) || version (UTF-8, trimmed) — binds the package to its version (no relabelling)
+pub fn sign_file(bytes: &[u8], version: &str, secret_key_hex: &str) -> anyhow::Result<String>;
+pub fn verify_file(bytes: &[u8], version: &str, sig_hex: &str, public_key_hex: &str) -> bool;
 pub fn vendor_public_key() -> &'static str;                                          // from keys/vendor.pub
 ```
 `.lic` text = JSON `{"license":{...},"sig":"<hex over the canonical JSON of license>"}`; canonical = serde_json with the
@@ -44,7 +45,9 @@ Teacher enforcement: when connected (authenticated) students would exceed `max_s
 * Not bundled into any customer installer; built only by `release.yml` as a separate artifact (or locally).
 
 ## 4. Signed student updates over LAN
-* Release CI signs every installer: `<file>.sig` = `sign_file` hex, using secret `LANLAB_VENDOR_KEY` (hex secret key).
+* Release CI signs every installer: `<file>.sig` = `sign_file` hex with the release version (the tag without `v`, the
+  same string as `latest.json`'s `version`): `sign_release --version <x.y.z> <file>...`, using secret
+  `LANLAB_VENDOR_KEY` (hex secret key).
 * Teacher: Settings → Updates: "Check now" fetches `update_url` (default
   `https://github.com/atasanbratan/lanlab-releases/releases/latest/download/latest.json`) =
   `{"version","notes","files":{"teacher-windows","teacher-linux","student-windows","student-linux"}}` (URLs; each has
@@ -52,7 +55,8 @@ Teacher enforcement: when connected (authenticated) students would exceed `max_s
   saves student installers + sigs into `Documents/LanLab/Updates`. Quiet check at startup when online.
 * "Update students" (Tools): for each online student whose `ver` < package version, teacher shares the matching OS
   package and sends `{"t":"update","version","url","sig","name"}`. `lanlab-studentd` downloads from the teacher's HTTP
-  server, checks `verify_file` against the compiled-in vendor key and that version > own, then installs silently
+  server, checks `verify_file(bytes, version, sig)` against the compiled-in vendor key and that version > own (one
+  update at a time per service), then installs silently
   (Windows: run the NSIS installer with `/S` detached, it restarts the service; Linux: `apt-get install -y ./file.deb`
   or `dpkg -i`), replying `{"t":"update_r","ok",error?}`. A bad signature is refused and reported.
 

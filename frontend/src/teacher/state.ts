@@ -1,6 +1,6 @@
 import { createStore } from "../shared/store";
 import { invoke } from "../shared/tauri";
-import { toastErr } from "../shared/ui";
+import { toast, toastErr } from "../shared/ui";
 import { G, routesFor, type Voice } from "./logic/routes.ts";
 import { t } from "../shared/i18n";
 
@@ -105,7 +105,8 @@ export function targets(requireSel = false): string[] {
 
 export async function send(ids: string[] | "all", msg: Record<string, unknown>) {
   try {
-    await invoke("send", { ids: ids === "all" ? [] : ids, msg });
+    const r = await invoke<{ reached: number; skipped: number; warning?: string }>("send", { ids: ids === "all" ? [] : ids, msg });
+    if (r?.warning) toast(r.warning, true);
   } catch (e) {
     toastErr(e);
   }
