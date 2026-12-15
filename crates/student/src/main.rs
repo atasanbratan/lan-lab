@@ -35,6 +35,8 @@ struct St {
     audio: Audio,
     vrx: VideoRx,
     vtx: Arc<VideoTx>,
+    /// Class audio/video key from the teacher (`media_key`), shared by audio, vrx and vtx.
+    media: net::MediaKey,
     caster: Mutex<Option<Caster>>,
     frames: Arc<Mutex<HashMap<u8, Vec<u8>>>>,
     thumbs: Mutex<Option<Arc<AtomicBool>>>,
@@ -236,6 +238,7 @@ fn handle(app: &AppHandle, f: net::Frame) {
             "ping" => {}
             "audio" => st.audio.set_routes(&bytes(&m["listen"]), &bytes(&m["talk"])),
             "video" => st.vrx.set_groups(&bytes(&m["groups"])),
+            "media_key" => anyhow::ensure!(st.media.set_hex(&s("key")), "bad media key"),
             "file" => recv_file(app, m, &f.bin)?,
             "thumbs" => thumbs(app, m),
             "input" => sys::inject(m.clone()),
@@ -277,7 +280,7 @@ fn handle(app: &AppHandle, f: net::Frame) {
         logln!("{t}: {e:#}");
         st.send(json!({"t": "err", "what": t, "error": e.to_string()}), vec![]).ok();
     }
-    if !matches!(t.as_str(), "ping" | "file" | "input" | "thumbs") {
+    if !matches!(t.as_str(), "ping" | "file" | "input" | "thumbs" | "media_key") {
         app.emit("cmd", m).ok();
     }
 }
@@ -580,15 +583,16 @@ fn main() {
     let ch = 1;
     let ip = net::primary_ip();
     let frames: Arc<Mutex<HashMap<u8, Vec<u8>>>> = Arc::default();
+    let media = net::MediaKey::default();
     let st = St {
         out: Mutex::default(),
         pending: Mutex::default(),
         teacher: Mutex::new(Value::Null),
-        audio: Audio::new(ch, ip).expect("audio sockets"),
+        audio: Audio::new(ch, ip, media.clone()).expect("audio sockets"),
         vrx: {
             let f = frames.clone();
             let app_slot: Arc<Mutex<Option<AppHandle>>> = APP.clone();
-            VideoRx::new(ch, ip, move |g, jpeg| {
+            VideoRx::new(ch, ip, media.clone(), move |g, jpeg| {
                 f.lock().unwrap().insert(g, jpeg);
                 if let Some(a) = app_slot.lock().unwrap().as_ref() {
                     a.emit("frame", g).ok();
@@ -596,7 +600,8 @@ fn main() {
             })
             .expect("video socket")
         },
-        vtx: Arc::new(VideoTx::new(ch, ip).expect("video socket")),
+        vtx: Arc::new(VideoTx::new(ch, ip, media.clone()).expect("video socket")),
+        media,
         caster: Mutex::default(),
         frames,
         thumbs: Mutex::default(),
