@@ -94,7 +94,7 @@ function Quiz() {
         {res ? (
           <div className="s-card">{res.correct?.length ? <>{t("so.correct")} <b>{res.correct.map(letter).join(", ")}</b>{sent && <> — {t("so.youAnswered")} <b>{sel.map(letter).join(", ") || "—"}</b> {JSON.stringify([...sel].sort()) === JSON.stringify([...res.correct].sort()) ? "✓" : "✗"}</>}</> : t("so.timeUp")}</div>
         ) : sent ? <div className="s-card">{t("so.sent")}</div>
-          : q.kind === "buzz" ? <button className="btn buzz" onClick={() => { toTeacher({ t: "buzz" }); setSent(true); }}>BUZZ!</button>
+          : q.kind === "buzz" ? <button className="btn buzz" onClick={() => { toTeacher({ t: "buzz" }); setSent(true); }}>{t("exr.buzzBtn")}</button>
           : q.kind === "choice" ? (
             <>
               <div className="row wrap">{Array.from({ length: q.n ?? 4 }, (_, i) => <button key={i} className={"btn big" + (sel.includes(i) ? "" : " ghost")} onClick={() => setSel(sel.includes(i) ? sel.filter((x) => x !== i) : [...sel, i])}>{letter(i)}</button>)}</div>

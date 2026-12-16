@@ -699,6 +699,7 @@
   "ex.openAnswers": "Open the “.answers.json” file written by Save exam.",
   "exr.noQ": "No choice questions found (number them “1.” and give options “A.”…)",
   "exr.buzz": "Buzzer",
+  "exr.buzzBtn": "BUZZ!",
   "exr.oral": "Oral answer",
   "exr.write": "Writing",
   "exr.phBuzz": "Question (optional) — first to buzz answers",
