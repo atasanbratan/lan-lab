@@ -1,9 +1,10 @@
-# Creates the Hyper-V test lab: one private classroom switch and two student VMs.
+﻿# Creates the Hyper-V test lab: one private classroom switch and two student VMs.
 # Run as a member of "Hyper-V Administrators" (or as admin). Safe to re-run: existing items are kept.
 # Usage: .\tools\lab\new-lab.ps1 -WinIso D:\Win11.iso -LinuxIso D:\Zorin.iso [-Dir F:\lanlab-vms]
 param(
   [Parameter(Mandatory)] [string]$WinIso,
   [Parameter(Mandatory)] [string]$LinuxIso,
+  [string]$LinuxName = "LanLab-Zorin",  # pick another name if an old VM of this name is stuck
   [string]$Dir = "F:\lanlab-vms",
   [string]$Switch = "LanLab-Class"
 )
@@ -39,5 +40,5 @@ function New-LabVM($Name, $Iso, $DiskGB, [switch]$Windows) {
 }
 
 New-LabVM "LanLab-Win11" $WinIso 64 -Windows
-New-LabVM "LanLab-Zorin" $LinuxIso 40
+New-LabVM $LinuxName $LinuxIso 40
 Get-VM LanLab-* | Select-Object Name, State, @{n="MemoryGB";e={$_.MemoryStartup/1GB}} | Format-Table -AutoSize

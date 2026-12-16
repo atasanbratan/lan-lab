@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -511,6 +511,8 @@ fn open_path(path: String) -> Res<()> {
 /// "panel" normal window, "full" full-screen on top (broadcast/lock/exam), "hidden" tray only.
 #[tauri::command]
 fn window_mode(app: AppHandle, mode: String) -> Res<()> {
+    static GEN: AtomicU64 = AtomicU64::new(0);
+    let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let w = app.get_webview_window("main").ok_or("no window")?;
     match mode.as_str() {
         "full" => {
@@ -518,6 +520,14 @@ fn window_mode(app: AppHandle, mode: String) -> Res<()> {
             w.set_always_on_top(true).ok();
             w.set_fullscreen(true).map_err(er)?;
             w.set_focus().ok();
+            // GTK/X11 drops the fullscreen request while a just-shown window is not mapped yet (seen on Zorin 18).
+            let w = w.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                if GEN.load(Ordering::SeqCst) == gen {
+                    w.set_fullscreen(true).ok();
+                }
+            });
         }
         "hidden" => {
             w.set_fullscreen(false).ok();

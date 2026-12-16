@@ -53,10 +53,11 @@ function ScreenView({ v }: { v: Msg }) {
 
 function LockView({ v }: { v: Msg }) {
   return (
-    <div className="s-lock">
+    // no wrapper: the view root is already .s-lock
+    <>
       {v.image ? <img alt="" src={abs(v.image)} /> : <Lock size={64} strokeWidth={1.4} />}
       <div className="text">{v.text || t("tb.lockText")}</div>
-    </div>
+    </>
   );
 }
 
