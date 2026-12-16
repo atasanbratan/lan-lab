@@ -57,7 +57,18 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .input:focus { border-color: var(--blue-500); box-shadow: 0 0 0 3px rgba(59, 130, 246, .18); }
 label.field { display: flex; flex-direction: column; gap: 4px; color: var(--ink-2); font-size: 12px; }
 label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 3px 0; }
-label.check input { accent-color: var(--blue-600); width: 15px; height: 15px; margin: 0; }
+label.check input { margin: 0; }
+/* drawn by hand: WebKitGTK paints native ones with the desktop GTK theme (black on Zorin) and ignores accent-color */
+input[type="checkbox"], input[type="radio"] {
+  appearance: none; -webkit-appearance: none; flex: none; width: 15px; height: 15px; margin: 0; cursor: pointer;
+  display: inline-grid; place-content: center; background: #fff; border: 1.5px solid #9aa3b2; border-radius: 4px;
+}
+input[type="radio"] { border-radius: 50%; }
+input[type="checkbox"]:checked, input[type="radio"]:checked { background: var(--blue-600); border-color: var(--blue-600); }
+input[type="checkbox"]:checked::after { content: ""; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
+input[type="radio"]:checked::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outline: 2px solid var(--blue-500); outline-offset: 2px; }
+input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .55; cursor: default; }
 fieldset { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px 12px; margin: 0; min-width: 0; }
 legend { padding: 0 6px; color: var(--ink-2); font-weight: 600; font-size: 12px; }
 .row { display: flex; align-items: center; gap: 8px; }
