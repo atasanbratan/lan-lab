@@ -275,7 +275,8 @@ async function changes(before) {
 async function settle(before) {
   await sleep(300);
   let ch = await changes(before);
-  for (let t = 300; !ch && t < 1500; t += 150) await sleep(150), (ch = await changes(before));
+  for (let t = 300; !ch && t < 4000; t += 150) // fake camera start can take >1.5 s on CI runners
+    await sleep(150), (ch = await changes(before));
   return ch;
 }
 
