@@ -1,8 +1,9 @@
 import { createStore } from "../shared/store";
 import { invoke } from "../shared/tauri";
 import { toastErr } from "../shared/ui";
+import { G, routesFor, type Voice } from "./logic/routes.ts";
 
-export const G = { CLASS: 0, TEACHER_ONLY: 1, PRIVATE: 2, FIRST_GROUP: 10 };
+export { G, type Voice };
 
 export interface StudentInfo {
   name: string; host: string; user: string; os: string; ip: string; macs: string[]; ver: string; local?: string;
@@ -19,17 +20,8 @@ export interface Student {
   login?: string; // name the student typed at roll call / remote logon
   sid?: string; // student / exam number
   thumbAt?: number;
+  wayland?: boolean; // student reported a Wayland session (screen features need Xorg)
 }
-
-export type Voice =
-  | { kind: "none" }
-  | { kind: "broadcast" }
-  | { kind: "demo"; ids: string[] }
-  | { kind: "intercom"; id: string; listenIn: boolean }
-  | { kind: "groups"; groups: string[][]; listen: number | null; join: number | null }
-  | { kind: "monitor"; id: string }
-  | { kind: "interpret"; translator: string; teacherSource: boolean; comment: boolean }
-  | { kind: "roleplay"; actors: string[] };
 
 export type Panel =
   | "functions" | "multi" | "interpret" | "roleplay" | "groupchat" | "topic" | "groupteach" | "exam" | "exercise" | "monitor";
@@ -117,57 +109,6 @@ export async function saveCfg(patch: Partial<Cfg>) {
 }
 
 // ---------------- voice routing ----------------
-
-type Route = { listen: number[]; talk: number[] };
-
-/** Compute per-machine routes for a voice mode. */
-export function routesFor(v: Voice, ids: string[]): { teacher: Route; students: Record<string, Route> } {
-  const none = (): Route => ({ listen: [], talk: [] });
-  const students: Record<string, Route> = Object.fromEntries(ids.map((id) => [id, none()]));
-  let teacher = none();
-  const all = (r: Route) => ids.forEach((id) => (students[id] = { ...r }));
-  switch (v.kind) {
-    case "broadcast":
-      teacher = { listen: [], talk: [G.CLASS] };
-      all({ listen: [G.CLASS], talk: [] });
-      break;
-    case "demo":
-      teacher = { listen: [G.CLASS], talk: [] };
-      all({ listen: [G.CLASS], talk: [] });
-      v.ids.forEach((id) => (students[id] = { listen: [G.CLASS], talk: [G.CLASS] }));
-      break;
-    case "intercom":
-      teacher = { listen: [G.PRIVATE], talk: [G.PRIVATE] };
-      if (v.listenIn) all({ listen: [G.PRIVATE], talk: [] });
-      students[v.id] = { listen: [G.PRIVATE], talk: [G.PRIVATE] };
-      break;
-    case "groups":
-      v.groups.forEach((g, i) => g.forEach((id) => (students[id] = { listen: [G.FIRST_GROUP + i], talk: [G.FIRST_GROUP + i] })));
-      if (v.join != null) teacher = { listen: [G.FIRST_GROUP + v.join], talk: [G.FIRST_GROUP + v.join] };
-      else if (v.listen != null) teacher = { listen: [G.FIRST_GROUP + v.listen], talk: [] };
-      break;
-    case "monitor":
-      teacher = { listen: [G.PRIVATE], talk: [] };
-      students[v.id] = { listen: [], talk: [G.PRIVATE] };
-      break;
-    case "interpret":
-      all({ listen: [G.CLASS], talk: [] });
-      if (v.comment) {
-        teacher = { listen: [], talk: [G.CLASS] };
-        students[v.translator] = { listen: [G.CLASS], talk: [] };
-      } else {
-        teacher = { listen: [G.CLASS], talk: v.teacherSource ? [G.TEACHER_ONLY] : [] };
-        students[v.translator] = { listen: v.teacherSource ? [G.TEACHER_ONLY] : [], talk: [G.CLASS] };
-      }
-      break;
-    case "roleplay":
-      teacher = { listen: [G.CLASS], talk: [] };
-      all({ listen: [G.CLASS], talk: [] });
-      v.actors.forEach((id) => (students[id] = { listen: [G.CLASS], talk: [G.CLASS] }));
-      break;
-  }
-  return { teacher, students };
-}
 
 /** Switch the classroom voice mode (exclusive: replaces the previous one). */
 export async function setVoice(v: Voice) {

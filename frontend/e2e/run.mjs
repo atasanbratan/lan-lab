@@ -1,0 +1,679 @@
+// UI smoke suite (docs/specs/stage2.md §5): vite dev server + headless Chromium/Edge over CDP + mocked Tauri backend.
+// Usage: npm run e2e [-- <case-name-filter>]      Env: BROWSER=<path to chrome/edge>, E2E_KEEP=1 keeps the browser profile.
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FRONT = join(HERE, "..");
+const OUT = join(HERE, "out");
+const BASE = "http://localhost:1420";
+const MOCK = readFileSync(join(HERE, "mock.js"), "utf8");
+const FILTER = process.argv[2] ?? "";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const POLLING = new Set(["audio_level", "rec_level", "plugin:event|listen", "plugin:event|unlisten"]);
+
+// ---------------- processes ----------------
+
+const kids = [];
+let profile = "";
+
+function findBrowser() {
+  if (process.env.BROWSER) return process.env.BROWSER;
+  if (process.platform === "win32") {
+    const roots = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean);
+    for (const rel of ["Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe"])
+      for (const r of roots) if (existsSync(join(r, rel))) return join(r, rel);
+  } else {
+    const names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"];
+    const dirs = (process.env.PATH ?? "").split(delimiter);
+    if (process.platform === "darwin") dirs.push("/Applications/Google Chrome.app/Contents/MacOS");
+    for (const n of [...names, "Google Chrome"]) for (const d of dirs) if (existsSync(join(d, n))) return join(d, n);
+  }
+  throw new Error("No Chromium-family browser found; set BROWSER=/path/to/chrome");
+}
+
+async function up(url) {
+  try {
+    return (await fetch(url)).ok;
+  } catch {
+    return false;
+  }
+}
+
+async function startVite() {
+  if (await up(`${BASE}/teacher.html`)) {
+    console.log("vite: reusing the dev server already on :1420");
+    return;
+  }
+  const vite = spawn(process.execPath, [join(FRONT, "node_modules/vite/bin/vite.js"), "--port", "1420", "--strictPort"], { cwd: FRONT, stdio: ["ignore", "pipe", "pipe"] });
+  kids.push(vite);
+  let log = "";
+  vite.stdout.on("data", (d) => (log += d));
+  vite.stderr.on("data", (d) => (log += d));
+  for (let i = 0; i < 120; i++) {
+    if (await up(`${BASE}/teacher.html`)) return;
+    if (vite.exitCode != null) break;
+    await sleep(250);
+  }
+  throw new Error("vite did not start:\n" + log);
+}
+
+async function startBrowser() {
+  const exe = findBrowser();
+  profile = mkdtempSync(join(tmpdir(), "lanlab-e2e-"));
+  const args = [
+    "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check",
+    "--window-size=1440,900", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--auto-accept-this-tab-capture",
+    "--autoplay-policy=no-user-gesture-required", "--mute-audio", "--disable-extensions", "--disable-sync", "--disable-features=Translate",
+    ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
+    "about:blank",
+  ];
+  console.log(`browser: ${exe}`);
+  const b = spawn(exe, args, { stdio: "ignore" });
+  kids.push(b);
+  const portFile = join(profile, "DevToolsActivePort");
+  for (let i = 0; i < 100 && !existsSync(portFile); i++) await sleep(200);
+  const port = readFileSync(portFile, "utf8").split(/\r?\n/)[0];
+  const http = `http://127.0.0.1:${port}`;
+  let page;
+  for (let i = 0; i < 50 && !page; i++) {
+    page = (await (await fetch(`${http}/json/list`)).json()).find((t) => t.type === "page");
+    if (!page) await sleep(200);
+  }
+  const browserWs = (await (await fetch(`${http}/json/version`)).json()).webSocketDebuggerUrl;
+  return { pageWs: page.webSocketDebuggerUrl, browserWs };
+}
+
+async function cleanup(browserWs) {
+  if (browserWs) {
+    try {
+      const b = await CDP.connect(browserWs);
+      await Promise.race([b.send("Browser.close"), sleep(2000)]);
+    } catch {}
+  }
+  for (const k of kids) if (k.exitCode == null) k.kill();
+  await sleep(300);
+  if (profile && !process.env.E2E_KEEP) try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
+}
+process.on("exit", () => kids.forEach((k) => k.exitCode == null && k.kill()));
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
+
+// ---------------- CDP ----------------
+
+class CDP {
+  static async connect(url) {
+    const ws = new WebSocket(url);
+    await new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = rej)));
+    return new CDP(ws);
+  }
+  constructor(ws) {
+    this.ws = ws;
+    this.n = 0;
+    this.pending = new Map();
+    this.handlers = {};
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id) {
+        const p = this.pending.get(m.id);
+        this.pending.delete(m.id);
+        m.error ? p?.rej(new Error(`${p.method}: ${m.error.message}`)) : p?.res(m.result);
+      } else (this.handlers[m.method] ?? []).forEach((f) => f(m.params));
+    };
+  }
+  send(method, params = {}) {
+    const id = ++this.n;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((res, rej) => {
+      this.pending.set(id, { res, rej, method });
+      setTimeout(() => this.pending.has(id) && (this.pending.delete(id), rej(new Error(`${method}: CDP timeout`))), 30000);
+    });
+  }
+  on(method, f) {
+    (this.handlers[method] ??= []).push(f);
+  }
+}
+
+// ---------------- page driver ----------------
+
+const SVG = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#1e3a8a"/><text x="160" y="105" fill="#fff" font-size="22" text-anchor="middle" font-family="sans-serif">mock screen</text></svg>`).toString("base64");
+
+let cdp, scriptId, navs = 0;
+const errors = []; // uncaught exceptions / unhandled rejections
+const consoleErrors = [];
+
+async function initPage(ws) {
+  cdp = await CDP.connect(ws);
+  cdp.on("Runtime.exceptionThrown", ({ exceptionDetails: d }) => {
+    const where = d.url ? ` (${d.url.replace(BASE, "")}:${d.lineNumber + 1})` : "";
+    errors.push((d.exception?.description ?? d.text).split("\n")[0] + where);
+  });
+  cdp.on("Runtime.consoleAPICalled", (p) => p.type === "error" && consoleErrors.push(p.args.map((a) => a.value ?? a.description ?? "").join(" ").slice(0, 300)));
+  cdp.on("Fetch.requestPaused", ({ requestId, request }) => {
+    const img = /\/\/lab\.localhost\/(thumb|frame)\//.test(request.url) || /\.(png|jpe?g|gif|svg|webp)(\?|$)/i.test(request.url);
+    cdp.send("Fetch.fulfillRequest", img
+      ? { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "image/svg+xml" }], body: SVG }
+      : { requestId, responseCode: 404, responseHeaders: [{ name: "Content-Type", value: "text/plain" }], body: "" }).catch(() => {});
+  });
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Fetch.enable", { patterns: ["http://lab.localhost/*", "http://asset.localhost/*", "http://127.0.0.1:47813/*", "http://192.168.1.10:47813/*"].map((urlPattern) => ({ urlPattern })) });
+  // the app picks http://lab.localhost (Windows) vs lab://localhost by user agent: use the Windows path everywhere
+  const ua = (await cdp.send("Browser.getVersion")).userAgent.replace(/\([^)]*\)/, "(Windows NT 10.0; Win64; x64)").replace("HeadlessChrome", "Chrome");
+  await cdp.send("Emulation.setUserAgentOverride", { userAgent: ua });
+}
+
+async function viewport(width, height) {
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+}
+
+async function evaluate(expression) {
+  const r = await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error(`eval failed: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}\n  in: ${expression.slice(0, 200)}`);
+  return r.result.value;
+}
+
+async function waitFor(expr, what = expr, ms = 10000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (await evaluate(`(() => { try { return !!(${expr}); } catch { return false; } })()`)) return;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(60);
+  }
+}
+
+const TOAST_WATCH = `addEventListener("DOMContentLoaded", () => new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => n.classList?.contains("toast") && window.__toasts.push((n.classList.contains("err") ? "(error) " : "") + n.textContent)))).observe(document.body, { childList: true, subtree: true }));`;
+
+/** Load a page with a fresh mocked backend (`scenario` → window.__E2E). */
+async function goto(path, scenario = {}) {
+  const nav = ++navs;
+  if (scriptId) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId });
+  scriptId = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__E2E = ${JSON.stringify({ ...scenario, nav })}; window.__toasts = [];\n${MOCK}\n${TOAST_WATCH}` })).identifier;
+  await cdp.send("Page.navigate", { url: BASE + path });
+  await waitFor(`window.__E2E?.nav === ${nav} && document.readyState === "complete"`, `${path} to load`, 20000);
+  await waitFor(`document.getElementById("root")?.children.length > 0 || document.querySelector("vite-error-overlay")`, `${path} to render`);
+  if (await evaluate(`!!document.querySelector("vite-error-overlay")`)) throw new Error(`vite error overlay on ${path}: ${await evaluate(`document.querySelector("vite-error-overlay").shadowRoot.textContent.slice(0, 400)`)}`);
+}
+
+const q = (sel, i = 0) => `document.querySelectorAll(${JSON.stringify(sel)})[${i}]`;
+const count = (sel) => evaluate(`document.querySelectorAll(${JSON.stringify(sel)}).length`);
+const emit = (event, payload) => evaluate(`window.__emit(${JSON.stringify(event)}, ${JSON.stringify(payload)})`);
+
+async function click(elExpr, button = "left") {
+  const p = await evaluate(`(() => { const e = ${elExpr}; if (!e) return null; e.scrollIntoView({ block: "nearest", inline: "nearest" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  if (!p) throw new Error(`nothing to click: ${elExpr}`);
+  // toasts sit on top of the bottom-right dock for a few seconds: wait them out like a user would
+  const covered = `(() => { const e = ${elExpr}, h = document.elementFromPoint(${p.x}, ${p.y}); return !!h && !e.contains(h) && !!h.closest(".toasts"); })()`;
+  for (let i = 0; i < 80 && (await evaluate(covered)); i++) await sleep(100);
+  await clickAt(p.x, p.y, button);
+}
+
+async function clickAt(x, y, button = "left") {
+  const base = { x, y, button, clickCount: 1 };
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mousePressed", buttons: button === "left" ? 1 : 2 });
+  await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mouseReleased", buttons: 0 });
+}
+
+async function key(k, code = k, vk = 0) {
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+}
+
+async function shot(name) {
+  mkdirSync(OUT, { recursive: true });
+  const file = join(OUT, name.replace(/[^\w.-]+/g, "_").slice(0, 120) + ".png");
+  const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
+  writeFileSync(file, Buffer.from(data, "base64"));
+  return file;
+}
+
+// What the user can see, minus toasts (they expire on their own and are tracked separately).
+const STATE = `(() => {
+  const b = document.body.cloneNode(true);
+  b.querySelectorAll(".toasts").forEach((t) => t.remove());
+  const h = b.innerHTML;
+  let x = 0;
+  for (let i = 0; i < h.length; i++) x = (x * 31 + h.charCodeAt(i)) | 0;
+  return {
+    sig: h.length + ":" + x,
+    dialogs: document.querySelectorAll('[role=dialog], .rc, .s-pop').length,
+    menus: document.querySelectorAll(".menu").length,
+    on: [...document.querySelectorAll(".tool.on, .fbtn.on, .dock .live, .dock .on")].map((e) => e.textContent).join(","),
+    panel: document.querySelector(".side-head .title")?.textContent ?? "",
+    toasts: window.__toasts.length,
+    calls: window.__calls.length,
+  };
+})()`;
+const state = () => evaluate(STATE);
+
+/** Describe what an action changed since `before`; null = nothing visible and no backend call. */
+async function changes(before) {
+  const a = await state();
+  const c = [];
+  if (a.dialogs > before.dialogs) c.push("dialog: " + (await evaluate(`[...document.querySelectorAll('[role=dialog], .rc, .s-pop')].map((d) => d.getAttribute("aria-label") || d.querySelector("header, .bar")?.textContent || "").pop()`)));
+  if (a.menus > before.menus) c.push(`menu (${await count(".menu button")} items)`);
+  if (a.on !== before.on) c.push(`toggled [${a.on}]`);
+  if (a.panel !== before.panel) c.push(`panel "${a.panel}"`);
+  if (a.toasts > before.toasts) c.push("toast: " + (await evaluate(`window.__toasts.slice(${before.toasts}).join(" / ")`)).slice(0, 140));
+  if (!c.length && a.sig !== before.sig) c.push("ui changed");
+  const calls = (await evaluate(`window.__calls.slice(${before.calls}).map((c) => c.cmd)`)).filter((x) => !POLLING.has(x));
+  if (calls.length) c.push("backend: " + [...new Set(calls)].join(","));
+  return c.length ? c.join("; ") : null;
+}
+
+/** Wait for the effects of an action (some start asynchronously, e.g. camera) — up to 1.5 s. */
+async function settle(before) {
+  await sleep(300);
+  let ch = await changes(before);
+  for (let t = 300; !ch && t < 1500; t += 150) await sleep(150), (ch = await changes(before));
+  return ch;
+}
+
+/** Close whatever dialog/menu is open (Escape, then a Close/Cancel/× button). Returns an error text if it stays open. */
+async function closeAll() {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const s = await state();
+    if (!s.dialogs && !s.menus) return null;
+    if (attempt === 0) await key("Escape", "Escape", 27);
+    else {
+      const btn = `(() => { const d = [...document.querySelectorAll('[role=dialog], .rc, .s-pop')].pop() ?? document.querySelector(".menu");
+        return d && ([...d.querySelectorAll('[aria-label=Close], .x')][0] ?? [...d.querySelectorAll("button")].find((b) => /^(Close|Cancel|OK|Done)$/.test(b.textContent.trim()))); })()`;
+      if (await evaluate(`!!${btn}`)) await click(btn);
+      else if ((await state()).menus) await click(`document.querySelector(".status") ?? document.body`);
+    }
+    await sleep(250);
+  }
+  const s = await state();
+  return s.dialogs || s.menus ? `still open after Escape and close button (${s.dialogs} dialog(s), ${s.menus} menu(s))` : null;
+}
+
+// ---------------- results ----------------
+
+const results = [];
+let cur;
+
+function item(name, ok, detail = "", file = "") {
+  cur.items.push({ name, ok, detail, file });
+  console.log(`  ${ok ? "ok  " : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}${file ? `  [${file}]` : ""}`);
+}
+
+/** Run `act`; assert no uncaught exception and some visible change (or backend call). */
+async function check(name, act, { needChange = true } = {}) {
+  const e0 = errors.length;
+  const before = await state();
+  try {
+    await act();
+  } catch (e) {
+    item(name, false, e.message, await shot(`${cur.name}--${name}`));
+    return false;
+  }
+  const ch = await settle(before);
+  const ex = errors.slice(e0);
+  if (ex.length) return item(name, false, "uncaught: " + [...new Set(ex)].join(" || "), await shot(`${cur.name}--${name}`)), false;
+  if (needChange && !ch) return item(name, false, "nothing happened (no dialog/menu/toggle/toast/UI change, no backend call)", await shot(`${cur.name}--${name}`)), false;
+  item(name, true, ch ?? "");
+  return true;
+}
+
+async function runCase(name, f) {
+  if (FILTER && !name.toLowerCase().includes(FILTER.toLowerCase())) return;
+  cur = { name, items: [] };
+  results.push(cur);
+  console.log(`\n=== ${name}`);
+  const c0 = consoleErrors.length;
+  try {
+    await f();
+    cur.shot = await shot(name);
+  } catch (e) {
+    item("(case aborted)", false, e.stack?.split("\n").slice(0, 3).join(" ") ?? String(e), await shot(name).catch(() => ""));
+  }
+  const ce = [...new Set(consoleErrors.slice(c0))];
+  if (ce.length) console.log(`  note: console.error x${ce.length}: ${ce.slice(0, 3).join(" || ")}`);
+  cur.ok = cur.items.every((i) => i.ok);
+  console.log(`${cur.ok ? "PASS" : "FAIL"} ${name}`);
+}
+
+// ---------------- teacher ----------------
+
+const STUDENTS = Array.from({ length: 16 }, (_, i) => {
+  const n = String(i + 1).padStart(2, "0");
+  return { id: `s${n}`, info: { name: `Student ${n}`, host: `PC-${n}`, user: `user${n}`, os: "Windows 11 Pro", ip: `192.168.1.${100 + i + 1}`, macs: [`00:11:22:33:44:${n}`], ver: "0.2.0" } };
+});
+
+/** Fresh teacher console: login, 16 students (2 left, 2 hands up), first student selected. */
+async function teacher(size = [1440, 900]) {
+  await viewport(...size);
+  await goto("/teacher.html");
+  await waitFor(`${q(".login form button")}`, "login form");
+  await click(q(".login form button"));
+  await waitFor(`document.querySelector(".app .toolbar") && window.__listening("student") > 0`, "main shell");
+  for (const s of STUDENTS) await emit("student", { ev: "join", ...s });
+  await waitFor(`document.querySelectorAll(".tile").length === 16`, "16 student tiles");
+  await emit("student", { ev: "leave", id: "s15" });
+  await emit("student", { ev: "leave", id: "s16" });
+  await emit("msg", { id: "s01", msg: { t: "hand", on: true } });
+  await emit("msg", { id: "s02", msg: { t: "hand", on: true } });
+  await waitFor(`document.querySelectorAll(".badge.hand").length === 2 && document.querySelectorAll(".tile.off").length === 2`, "hands and offline tiles");
+  await click(q(".tile", 2)); // select one online student without a raised hand
+  await waitFor(`document.querySelectorAll(".tile.sel").length === 1`, "selection");
+  await sleep(150);
+  return state();
+}
+
+/** After an action: close dialogs (asserting they close), then restore the base console if anything is left over. */
+async function restore(name, base) {
+  const err = await closeAll();
+  if (err) item(`${name} › close`, false, err, await shot(`${cur.name}--${name}--close`));
+  const s = await state();
+  if (err || s.sig !== base.sig || s.on !== base.on) return teacher();
+  return base;
+}
+
+/** Click every entry of a menu opened by `open`, one at a time. */
+async function eachMenuItem(label, open, base) {
+  await open();
+  await sleep(300);
+  const items = await evaluate(`[...document.querySelectorAll(".menu button")].map((b) => b.textContent.trim())`);
+  await closeAll();
+  if (!items.length) return item(`${label} › menu`, false, "menu did not open", await shot(`${cur.name}--${label}`)), base;
+  for (let i = 0; i < items.length; i++) {
+    const before = await state();
+    await open();
+    await waitFor(`document.querySelectorAll(".menu button").length > ${i}`, `${label} menu`);
+    await sleep(150); // menus arm their click-outside handler in a setTimeout; a human never clicks within that tick
+    // compare against the state before the menu opened: the click closes the menu again
+    const e0 = errors.length;
+    await click(q(".menu button", i));
+    const ch = await settle(before);
+    const ex = errors.slice(e0);
+    const name = `${label} › ${items[i]}`;
+    if (ex.length) item(name, false, "uncaught: " + [...new Set(ex)].join(" || "), await shot(`${cur.name}--${name}`));
+    else if (!ch && items[i].startsWith("✓")) item(name, true, "already active (no-op)");
+    else if (!ch) item(name, false, "nothing happened (no dialog/menu/toggle/toast/UI change, no backend call)", await shot(`${cur.name}--${name}`));
+    else item(name, true, ch);
+    base = await restore(name, base);
+  }
+  return base;
+}
+
+// ---------------- student ----------------
+
+const PAPER = {
+  title: "Unit 3 test",
+  attach: [{ name: "intro.png", url: "/f/t/intro.png" }],
+  questions: [
+    { id: "q1", n: 1, type: "choice", text: "Pick one", options: ["red", "green", "blue"], multi: false, blanks: 0, left: [], right: [], score: 2, attach: [] },
+    { id: "q2", n: 2, type: "choice", text: "Pick all", options: ["a", "b", "c", "d"], multi: true, blanks: 0, left: [], right: [], score: 2, attach: [{ name: "q.mp3", url: "/f/t/q.mp3" }] },
+    { id: "q3", n: 3, type: "wrong", text: "Wrong one", options: ["x", "y"], multi: false, blanks: 0, left: [], right: [], score: 1, attach: [] },
+    { id: "q4", n: 4, type: "picture", text: "Which picture", options: ["/f/t/a.png", "/f/t/b.png"], multi: false, blanks: 0, left: [], right: [], score: 1, attach: [] },
+    { id: "q5", n: 5, type: "fill", text: "Fill ___ and ___", options: [], multi: false, blanks: 2, left: [], right: [], score: 2, attach: [] },
+    { id: "q6", n: 6, type: "match", text: "Match", options: [], multi: false, blanks: 0, left: ["cat", "dog"], right: ["Katze", "Hund"], score: 2, attach: [] },
+    { id: "q7", n: 7, type: "essay", text: "Write an essay", options: [], multi: false, blanks: 0, left: [], right: [], score: 5, attach: [], group: { title: "Reading", text: "Read the text.", attach: [] } },
+    { id: "q8", n: 8, type: "subjective", text: "Explain", options: [], multi: false, blanks: 0, left: [], right: [], score: 3, attach: [] },
+    { id: "q9", n: 9, type: "oral", text: "Say it", options: [], multi: false, blanks: 0, left: [], right: [], score: 3, attach: [{ name: "clip.mp4", url: "/f/t/clip.mp4" }] },
+  ],
+};
+const FILES = [{ name: "listening.mp3", url: "/f/t/listening.mp3" }, { name: "worksheet.pdf", url: "/f/t/worksheet.pdf" }];
+
+// [label, cmd, selector that must appear, follow-up cmds/events]
+const VIEWS = [
+  ["screen", { t: "view", v: "screen", g: 0, full: false, title: "Teacher's screen" }, ".s-screen", [["frame", 0]]],
+  ["screen (full)", { t: "view", v: "screen", g: 0, full: true }, ".s-screen", [["frame", 0]]],
+  ["lock", { t: "view", v: "lock", text: "Eyes on the teacher, please.", image: "" }, ".s-lock"],
+  ["lock (image)", { t: "view", v: "lock", text: "Look up", image: "/f/t/lock.png" }, ".s-lock img"],
+  ["media (video)", { t: "view", v: "media", url: "/f/t/film.mp4", title: "Film", video: true, autoplay: true, allowOriginal: true, banner: "Watch closely" }, ".s-media video", [["cmd", { t: "media", pos: 3, playing: true, muted: false, rate: 1 }]]],
+  ["media (audio, full, locked)", { t: "view", v: "media", url: "/f/t/talk.mp3", title: "Talk", full: true, lock: true, muted: true }, ".s-media .s-audio"],
+  ["repeat", { t: "view", v: "repeat", url: "/f/t/lesson.mp3", name: "lesson.mp3" }, ".s-practice"],
+  ["repeat (sound practice)", { t: "view", v: "repeat", url: "/f/t/lesson.mp3", name: "lesson.mp3", sound: true }, ".s-practice"],
+  ["compare", { t: "view", v: "compare", url: "/f/t/lesson.mp3", name: "lesson.mp3" }, ".s-practice"],
+  ["topic", { t: "view", v: "topic", n: 2, title: "Talk about your weekend", files: FILES, voice: true, maxChars: 200 }, ".s-topic", [["cmd", { t: "topic_msg", who: "Student 03", text: "I went hiking" }]]],
+  ["study", { t: "view", v: "study", items: FILES }, ".s-study"],
+  ["oral", { t: "view", v: "oral", tip: "Read the sentence aloud.", sentence: "The quick brown fox.", secs: 30 }, ".s-oral"],
+  ["oral (mic test)", { t: "view", v: "oral", tip: "Test your microphone.", test: true }, ".s-oral"],
+  ["exam", { t: "view", v: "exam", paper: PAPER, title: "Unit 3", slot: "A", endsAt: Date.now() + 600000, minSubmitAt: 0 }, ".s-exam .paper .q", [["cmd", { t: "exam_media", url: "/f/t/q.mp3" }], ["cmd", { t: "exam_suspend", note: "fire drill" }]]],
+  ["exam (review)", { t: "view", v: "exam", paper: { ...PAPER, questions: PAPER.questions.map((x) => ({ ...x, answerText: "A" })) }, review: true, answers: { q1: [0], q5: ["x", "y"] }, graded: { score: 7, max: 21, per: { q1: 2, q5: 0 } } }, ".s-exam .answer"],
+  ["exam (stopped)", { t: "view", v: "exam", paper: PAPER }, ".s-exam", [["cmd", { t: "exam_stop" }], ["cmd", { t: "exam_recollect" }]]],
+  ["unknown view", { t: "view", v: "bogus" }, ".s-empty"],
+];
+
+const OVERLAYS = [
+  ["notice", { t: "notice", text: "Class ends in 5 minutes", secs: 30 }, "Notice from your teacher"],
+  ["chat", { t: "chat", from: "Ms. Carter", text: "Please speak up" }, "Messages"],
+  ["quiz (buzz)", { t: "quiz", kind: "buzz", text: "First to answer" }, "Buzzer"],
+  ["quiz (choice)", { t: "quiz", kind: "choice", text: "Which?", n: 4 }, "Quick question"],
+  ["quiz (oral)", { t: "quiz", kind: "oral", text: "Say it" }, "Oral answer"],
+  ["quiz (write)", { t: "quiz", kind: "write", text: "Write it" }, "Write your answer"],
+  ["quiz end", [{ t: "quiz", kind: "choice", n: 3 }, { t: "quiz_end", correct: [1] }], "Quick question"],
+  ["rollcall", { t: "rollcall", secs: 60 }, "Roll call"],
+  ["logon", { t: "logon_prompt" }, "Sign in to the class"],
+  ["online (logon)", { t: "online" }, "Sign in to the class"],
+  ["leader", { t: "leader", on: true, group: 1, name: "Group 1", perms: ["screen", "voice", "msg"] }, "Group leader"],
+];
+
+async function student(svc) {
+  await viewport(1024, 700);
+  await goto("/student.html", { svc });
+}
+
+// ---------------- cases ----------------
+
+async function main() {
+  mkdirSync(OUT, { recursive: true });
+  await startVite();
+  const { pageWs, browserWs } = await startBrowser();
+  try {
+    await initPage(pageWs);
+    // warm-up: let vite pre-bundle every page's dependencies so no optimizer reload lands mid-test
+    for (const p of ["/teacher.html", "/student.html", "/editor.html", "/whiteboard.html"]) await goto(p, { svc: "paired" }).catch(() => {});
+    await sleep(1500);
+    errors.length = 0;
+    consoleErrors.length = 0;
+
+    await runCase("1 teacher login and students", async () => {
+      await viewport(1440, 900);
+      await goto("/teacher.html");
+      await waitFor(`${q(".login form button")}`, "login form");
+      item("login page renders", (await evaluate(`document.querySelector(".login h1").textContent`)).includes("LanLab Teacher"));
+      await shot("1a login");
+      const e0 = errors.length;
+      await teacher();
+      const login = await evaluate(`window.__calls.find((c) => c.cmd === "login")?.args`);
+      item("sign in → main shell", !!login && login.user === "admin", `login(${JSON.stringify(login)})`);
+      const st = await evaluate(`document.querySelector(".status").textContent`);
+      item("16 joined, 2 left", /Total\s*16/.test(st) && /Online\s*14/.test(st) && (await count(".tile.off")) === 2, st.replace(/\s+/g, " ").trim());
+      item("2 raised hands shown", (await count(".badge.hand")) === 2 && (await evaluate(`window.__toasts.filter((t) => t.includes("asking for help")).length`)) === 2);
+      item("no uncaught exceptions", errors.length === e0, errors.slice(e0).join(" || "));
+    });
+
+    await runCase("2 toolbar buttons and menus", async () => {
+      let base = await teacher();
+      const tools = await evaluate(`[...document.querySelectorAll(".toolbar .tool")].map((b) => ({ label: b.title, menu: !!b.querySelector(".caret") }))`);
+      for (let i = 0; i < tools.length; i++) {
+        const t = tools[i];
+        const sel = `[...document.querySelectorAll(".toolbar .tool")].find((b) => b.title === ${JSON.stringify(t.label)})`;
+        if (t.menu) base = await eachMenuItem(t.label, () => click(sel), base);
+        else {
+          await check(t.label, () => click(sel));
+          base = await restore(t.label, base);
+        }
+      }
+      for (const title of ["About", "Sign out"]) {
+        await check(title, () => click(`document.querySelector('.toolbar .right button[title="${title}"]')`));
+        base = await restore(title, base);
+      }
+    });
+
+    await runCase("3 right panel tiles, head menus and dock", async () => {
+      let base = await teacher();
+      const tiles = await evaluate(`[...document.querySelectorAll(".fgrid .fbtn")].map((b) => b.textContent.trim())`);
+      for (const label of tiles) {
+        await check(`tile ${label}`, () => click(`[...document.querySelectorAll(".fgrid .fbtn")].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`));
+        base = await restore(`tile ${label}`, base);
+      }
+      for (const title of ["Student view", "Management tools"]) base = await eachMenuItem(title, () => click(`document.querySelector('.side-head button[title="${title}"]')`), base);
+      await check("Settings", () => click(`document.querySelector('.side-head button[title="Settings"]')`));
+      base = await restore("Settings", base);
+      const dock = await evaluate(`[...document.querySelectorAll(".dock .btns button")].map((b) => b.textContent.trim())`);
+      for (const label of dock) {
+        await check(`dock ${label}`, () => click(`[...document.querySelectorAll(".dock .btns button")].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`));
+        base = await restore(`dock ${label}`, base);
+      }
+    });
+
+    await runCase("4 student context menu", async () => {
+      let base = await teacher();
+      base = await eachMenuItem("tile menu", () => click(q(".tile", 2), "right"), base);
+      await check("empty-stage menu opens", () => clickAt(300, 700, "right"));
+      await closeAll();
+    });
+
+    await runCase("5 toolbar layout", async () => {
+      for (const [w, h] of [[1280, 800], [1440, 900]]) {
+        await teacher([w, h]);
+        await sleep(200);
+        const r = await evaluate(`(() => {
+          const tb = document.querySelector(".toolbar"), tr = tb.getBoundingClientRect();
+          const L = [...tb.querySelectorAll(".tool > span")].map((s) => ({ t: s.textContent, r: s.getBoundingClientRect(), s }));
+          const bad = [], warn = [];
+          for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
+            const a = L[i].r, b = L[j].r;
+            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) bad.push('"' + L[i].t + '" overlaps "' + L[j].t + '"');
+          }
+          for (const { t, r, s } of L) {
+            if (s.scrollWidth > s.clientWidth) bad.push('"' + t + '" clipped (scrollWidth ' + s.scrollWidth + ' > clientWidth ' + s.clientWidth + ')');
+            if (s.scrollHeight > s.clientHeight + 1) bad.push('"' + t + '" clipped vertically');
+            if (r.right > tr.right + 0.5 || r.left < tr.left - 0.5) bad.push('"' + t + '" outside the visible toolbar (right ' + Math.round(r.right) + ' > ' + Math.round(tr.right) + ')');
+            // a word wrapped mid-word ("Simultane-ous") is legible but ugly: report, don't fail
+            const n = s.firstChild, words = t.split(/\\s+/);
+            let at = 0;
+            for (const w of words) {
+              const k = t.indexOf(w, at); at = k + w.length;
+              if (!n || n.nodeType !== 3) break;
+              const rg = document.createRange(); rg.setStart(n, k); rg.setEnd(n, k + w.length);
+              const tops = new Set([...rg.getClientRects()].map((x) => Math.round(x.top)));
+              if (tops.size > 1) warn.push('"' + w + '" broken across lines');
+            }
+          }
+          return { bad, warn, n: L.length, overflow: tb.scrollWidth - tb.clientWidth };
+        })()`);
+        item(`${w}x${h}: ${r.n} labels, no overlap/clipping`, r.bad.length === 0, r.bad.join("; "), await shot(`5 toolbar ${w}x${h}`));
+        if (r.warn.length) console.log(`  note ${w}x${h}: ${r.warn.join("; ")}`);
+      }
+      await viewport(1440, 900);
+    });
+
+    await runCase("6 student page", async () => {
+      let e0 = errors.length;
+      await student("down");
+      await waitFor(`document.body.textContent.includes("service is not running")`, "service-down screen").then(
+        async () => item("service down", errors.length === e0, errors.slice(e0).join(" || "), await shot("6a student service down")),
+        async (e) => item("service down", false, e.message, await shot("6a student service down")));
+
+      e0 = errors.length;
+      await student("unpaired");
+      await waitFor(`document.querySelectorAll(".s-setup .list .item b").length === 2`, "room list").then(async () => {
+        await click(q(".s-setup .list .item", 0));
+        await click(`document.querySelector('.s-setup input[inputmode=numeric]')`);
+        await cdp.send("Input.insertText", { text: "123456" });
+        await sleep(100);
+        await click(`[...document.querySelectorAll(".s-setup button")].find((b) => b.textContent === "Join")`);
+        await sleep(300);
+        const pair = await evaluate(`window.__calls.find((c) => c.cmd === "svc_pair")?.args`);
+        item("unpaired: join screen lists rooms, PIN join calls svc_pair", errors.length === e0 && pair?.pin === "123456" && pair?.ip === "192.168.1.10", JSON.stringify(pair) + " " + errors.slice(e0).join(" || "), await shot("6b student join"));
+      }, async (e) => item("unpaired: join screen", false, e.message, await shot("6b student join")));
+
+      e0 = errors.length;
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")?.textContent.includes("Ms. Carter")`, "student panel").then(
+        async () => item("paired + connected: panel", errors.length === e0, errors.slice(e0).join(" || "), await shot("6c student panel")),
+        async (e) => item("paired + connected: panel", false, e.message, await shot("6c student panel")));
+      await check("raise hand", () => click(`[...document.querySelectorAll(".s-actions button")].find((b) => b.textContent.includes("Raise hand"))`));
+
+      for (const [label, cmd, sel, follow = []] of VIEWS) {
+        await student("paired");
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        const e1 = errors.length;
+        try {
+          await emit("cmd", cmd);
+          await waitFor(`document.querySelector(${JSON.stringify(sel)})`, sel, 5000);
+          for (const [ev, p] of follow) await emit(ev, p);
+          await sleep(400);
+          const ex = errors.slice(e1);
+          item(`view ${label}`, !ex.length, ex.length ? "uncaught: " + [...new Set(ex)].join(" || ") : "", await shot(`6 view ${label}`));
+        } catch (e) {
+          item(`view ${label}`, false, e.message + (errors.length > e1 ? " — uncaught: " + errors.slice(e1).join(" || ") : ""), await shot(`6 view ${label}`));
+        }
+      }
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      await check("view panel → back to panel", async () => {
+        await emit("cmd", { t: "view", v: "lock", text: "x" });
+        await waitFor(`document.querySelector(".s-lock")`, "lock");
+        await emit("cmd", { t: "view", v: "panel" });
+        await waitFor(`document.querySelector(".s-panel")`, "panel again");
+      }, { needChange: false });
+      await check("misc cmds (status, policy, offline, study_add, uninstall)", async () => {
+        for (const m of [{ t: "status", banner: "Listen carefully", group: 2, members: ["Ann", "Bo"] }, { t: "policy", lockOnLoss: true, lockImage: "" }, { t: "offline" }, { t: "study_add", url: "/f/t/x.mp3", name: "x.mp3" }, { t: "uninstall" }]) await emit("cmd", m);
+        await waitFor(`document.querySelector(".s-banner")`, "status banner");
+      });
+      await check("teacher lost (lockOnLoss) → lock", async () => {
+        await emit("teacher", null);
+        await waitFor(`document.querySelector(".s-lock")`, "lock view");
+      });
+
+      for (const [label, cmds, title] of OVERLAYS) {
+        await student("paired");
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        const e1 = errors.length;
+        try {
+          for (const m of [cmds].flat()) await emit("cmd", m);
+          await waitFor(`[...document.querySelectorAll(".s-pop header")].some((h) => h.textContent.includes(${JSON.stringify(title)}))`, `"${title}" pop-up`, 5000);
+          await sleep(300);
+          const file = await shot(`6 overlay ${label}`);
+          const x = `[...document.querySelectorAll(".s-pop")].find((p) => p.querySelector("header").textContent.includes(${JSON.stringify(title)}))?.querySelector(".x")`;
+          let closed = "";
+          if (await evaluate(`!!${x}`)) {
+            await click(x);
+            await sleep(200);
+            closed = (await evaluate(`!!${x}`)) ? "close button did not close it" : "";
+          }
+          const ex = errors.slice(e1);
+          item(`overlay ${label}`, !ex.length && !closed, ex.length ? "uncaught: " + [...new Set(ex)].join(" || ") : closed, file);
+        } catch (e) {
+          item(`overlay ${label}`, false, e.message + (errors.length > e1 ? " — uncaught: " + errors.slice(e1).join(" || ") : ""), await shot(`6 overlay ${label}`));
+        }
+      }
+    });
+
+    await runCase("7 editor and whiteboard", async () => {
+      for (const p of ["editor", "whiteboard"]) {
+        const e0 = errors.length;
+        await viewport(1440, 900);
+        try {
+          await goto(`/${p}.html`);
+          await sleep(500);
+          const n = await evaluate(`document.getElementById("root").querySelectorAll("button").length`);
+          item(`${p} renders`, errors.length === e0 && n > 0, `${n} buttons` + (errors.length > e0 ? "; uncaught: " + errors.slice(e0).join(" || ") : ""), await shot(`7 ${p}`));
+        } catch (e) {
+          item(`${p} renders`, false, e.message, await shot(`7 ${p}`));
+        }
+      }
+    });
+  } finally {
+    await cleanup(browserWs);
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} cases passed; screenshots in ${OUT}`);
+  for (const r of failed) for (const i of r.items.filter((i) => !i.ok)) console.log(`  FAIL ${r.name} › ${i.name}: ${i.detail}`);
+  process.exitCode = failed.length || !results.length ? 1 : 0;
+}
+
+main().catch(async (e) => {
+  console.error(e);
+  await cleanup();
+  process.exit(1);
+});

@@ -13,7 +13,7 @@
   position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   flex: 1 1 0; min-width: 58px; max-width: 84px; padding: 8px 3px 6px; border-radius: 10px; border: 1px solid transparent;
   background: transparent; color: #fff; cursor: pointer; font-size: 11.5px; line-height: 1.15;
-  text-align: center; hyphens: auto; overflow-wrap: break-word;
+  text-align: center; hyphens: auto; overflow-wrap: anywhere;
   transition: background .12s, border-color .12s;
 }
 .tool > span { min-height: 2.3em; display: flex; align-items: flex-start; justify-content: center; }

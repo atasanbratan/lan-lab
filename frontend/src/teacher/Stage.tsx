@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Hand, Lock, Mic, MonitorOff } from "lucide-react";
+import { Hand, Lock, Mic, MonitorOff, TriangleAlert } from "lucide-react";
 import { invoke, labUrl, pickFile, pickSave } from "../shared/tauri";
 import { confirm, prompt, toast, toastErr, useInterval } from "../shared/ui";
 import { displayName, openDialog, patchStudent, S, saveCfg, send, set, setVoice, st, Student, talkingIds, targets } from "./state";
@@ -30,6 +30,7 @@ function Badges({ s, talking }: { s: Student; talking: boolean }) {
         {talking && <span className="badge talk" title="Speaking"><Mic size={12} /></span>}
         {s.locked && <span className="badge lock" title="Locked"><Lock size={11} /></span>}
         {s.score != null && <span className="badge score" title="Score">{s.score}</span>}
+        {s.wayland && <span className="badge" title={"Wayland session: screen view, broadcast and locking don't work.\nOn this computer, log out and pick 'Ubuntu on Xorg' at the login screen."}><TriangleAlert size={11} /></span>}
       </span>
     </>
   );
@@ -229,7 +230,6 @@ function ContextMenu({ at, onClose }: { at: Ctx; onClose: () => void }) {
       ["Unlock screen", () => lockScreen(false)],
       ["Lock keyboard and mouse", () => lockInput(true)],
       ["Unlock keyboard and mouse", () => lockInput(false)],
-      ["Change student channel…", changeChannel],
       ["Student details", () => openDialog("studentInfo", { id: one })],
       "-",
     ] as [string, () => void][]) : []),
@@ -252,13 +252,6 @@ function ContextMenu({ at, onClose }: { at: Ctx; onClose: () => void }) {
       {items.map((m, i) => (m === "-" ? <div key={i} className="sep" /> : <button key={i} onClick={() => { onClose(); m[1](); }}>{m[0]}</button>))}
     </div>
   );
-}
-
-async function changeChannel() {
-  const ids = targets(true);
-  const v = await prompt("Change student channel", { label: `New channel (1-255) for ${ids.length} student(s). They will leave this class.`, value: String(st().cfg!.channel) });
-  const ch = Number(v);
-  if (v && ch >= 1 && ch <= 255) send(ids, { t: "channel", ch });
 }
 
 function clearOffline() {

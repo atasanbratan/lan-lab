@@ -3,7 +3,9 @@
 
 pub mod audio;
 pub mod auth;
+pub mod diag;
 pub mod net;
+pub mod nettest;
 pub mod pair;
 pub mod secure;
 pub mod sys;

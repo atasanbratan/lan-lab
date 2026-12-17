@@ -54,7 +54,7 @@ export const TOOLS: Tool[] = [
   { id: "exercise", label: "Class exercise", icon: <PenLine />, on: () => st().panel === "exercise", run: panel("exercise") },
   { id: "study", label: "Self-learning", icon: <BookOpen />, run: () => openDialog("study") },
   {
-    id: "comm", label: "Communication", icon: <MessageSquareMore />, menu: () => [
+    id: "comm", label: "Messages", icon: <MessageSquareMore />, menu: () => [
       { label: "Send message", run: () => openDialog("chat") },
       { label: "Send notice", run: () => openDialog("notice") },
       { label: "View submitted files", run: () => openDialog("submitted") },
@@ -75,6 +75,7 @@ export const TOOLS: Tool[] = [
       { label: "Remote setting", sep: true, run: () => openDialog("remoteSettings") },
       { label: "Remote logon", run: () => send(targets(), { t: "logon_prompt" }) },
       { label: "Remote uninstall", run: remoteUninstall },
+      { label: "Network test", sep: true, run: () => openDialog("nettest") },
     ],
   },
   { id: "stop", label: "Stop", icon: <OctagonX />, cls: "stop", run: () => { stopAll(); closeDialog(); } },

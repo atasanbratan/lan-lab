@@ -2,31 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Play, Square } from "lucide-react";
 import { toast, useInterval } from "../../shared/ui";
 import { displayName, onlineIds, S, send, set, setVoice, st, Voice } from "../state";
-
-type How = "row" | "col" | "fixed" | "random";
-
-/** Cluster online students into groups by seat row/column, saved groups, or at random. */
-export function makeGroups(how: How, size: number): string[][] {
-  const ids = onlineIds();
-  const lay = st().cfg!.layout;
-  if (how === "fixed") return st().cfg!.groups.map((g) => g.members.filter((id) => ids.includes(id))).filter((g) => g.length);
-  if (how === "random") {
-    const r = [...ids].sort(() => Math.random() - 0.5);
-    const out: string[][] = [];
-    for (let i = 0; i < r.length; i += size) out.push(r.slice(i, i + size));
-    if (out.length > 1 && out[out.length - 1].length === 1) out[out.length - 2].push(...out.pop()!);
-    return out;
-  }
-  const key = (id: string) => (how === "row" ? lay[id]?.y : lay[id]?.x) ?? 0;
-  const sorted = [...ids].sort((a, b) => key(a) - key(b));
-  const out: string[][] = [];
-  for (const id of sorted) {
-    const last = out[out.length - 1];
-    if (last && Math.abs(key(last[0]) - key(id)) < 60) last.push(id);
-    else out.push([id]);
-  }
-  return out;
-}
+import { How, makeGroups } from "../logic/groups.ts";
 
 export function GroupChatPanel() {
   const [how, setHow] = useState<How>("row");
@@ -53,7 +29,7 @@ export function GroupChatPanel() {
   }, [cycle]);
 
   const group = () => {
-    const g = makeGroups(how, size);
+    const g = makeGroups(how, size, onlineIds(), st().cfg!.layout, st().cfg!.groups);
     if (!g.length) return toast(how === "fixed" ? "No saved groups — use Group teaching → Group management" : "No online students", true);
     setGroups(g);
     setCur(0);
@@ -72,7 +48,7 @@ export function GroupChatPanel() {
     <>
       <div className="card">
         <h4>How to group</h4>
-        {([["row", "By row (seat layout)"], ["col", "By column (seat layout)"], ["fixed", "Use fixed groups (Group management)"], ["random", "Random"]] as [How, string][]).map(([k, l]) => (
+        {([["row", "By row (seat layout)"], ["column", "By column (seat layout)"], ["fixed", "Use fixed groups (Group management)"], ["random", "Random"]] as [How, string][]).map(([k, l]) => (
           <label key={k} className="check"><input type="radio" name="how" checked={how === k} onChange={() => setHow(k)} disabled={live} />{l}</label>
         ))}
         {how === "random" && <label className="row">Students per group <input className="input" style={{ width: 70 }} type="number" min={2} max={30} value={size} onChange={(e) => setSize(Math.min(30, Math.max(2, +e.target.value)))} /></label>}

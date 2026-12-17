@@ -3,6 +3,7 @@
 //!
 //! All tests share UDP DISCOVERY_PORT (unicast beacons on 127.0.0.1 reach only one of several
 //! SO_REUSEADDR listeners on Windows), so they run one at a time behind `SERIAL`.
+//! `run` takes the lock and builds the binary before starting a test's time budget.
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use labcore::auth;
@@ -23,7 +24,14 @@ static SERIAL: Mutex<()> = Mutex::new(());
 const ROOM: &str = "E2E Room";
 const TEACHER: &str = "Ms. Test";
 const COURSE: &str = "E2E Course";
-const SESSION_WAIT: Duration = Duration::from_secs(25);
+/// CI runners (env `CI`) are much slower; every wait is scaled by this.
+fn slow() -> u32 {
+    if std::env::var_os("CI").is_some() { 3 } else { 1 }
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n) * slow()
+}
 
 // ---------------- service process ----------------
 
@@ -49,12 +57,10 @@ struct Service {
     child: Child,
     dir: PathBuf,
     ipc: u16,
-    _serial: MutexGuard<'static, ()>,
 }
 
 impl Service {
     fn start(profile: u8) -> Result<Service> {
-        let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let bin = service_bin();
         let dir = std::env::temp_dir().join(format!("lanlab-e2e-{}-{profile}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -82,8 +88,8 @@ impl Service {
                 }
             });
         }
-        let mut svc = Service { child, dir, ipc: 0, _serial: serial };
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut svc = Service { child, dir, ipc: 0 };
+        let deadline = Instant::now() + secs(20);
         while svc.ipc == 0 {
             let left = deadline.checked_duration_since(Instant::now()).ok_or_else(|| anyhow!("no 'IPC listening' line in 20 s"))?;
             let line = rx.recv_timeout(left).map_err(|_| anyhow!("service exited or no 'IPC listening' line"))?;
@@ -169,7 +175,7 @@ impl Agent {
     async fn call(&mut self, msg: Value) -> Result<Value> {
         let want = format!("{}_r", msg["t"].as_str().unwrap());
         self.send(msg, &[]).await?;
-        Ok(recv_t(&mut self.rx, &want, Duration::from_secs(10)).await?.msg)
+        Ok(recv_t(&mut self.rx, &want, secs(10)).await?.msg)
     }
 
     async fn state(&mut self) -> Result<Value> {
@@ -245,9 +251,10 @@ impl Teacher {
     }
 
     async fn session(&mut self) -> Result<Session> {
-        timeout(SESSION_WAIT, self.sessions.recv())
+        let wait = secs(25);
+        timeout(wait, self.sessions.recv())
             .await
-            .map_err(|_| anyhow!("service did not open an authenticated session within {SESSION_WAIT:?}"))?
+            .map_err(|_| anyhow!("service did not open an authenticated session within {wait:?}"))?
             .ok_or_else(|| anyhow!("teacher listener gone"))
     }
 
@@ -266,7 +273,7 @@ async fn handle_conn(
     pairs: UnboundedSender<std::result::Result<Value, String>>,
 ) -> Result<()> {
     s.set_nodelay(true)?;
-    let first = timeout(Duration::from_secs(10), net::read_frame(&mut s)).await??.msg;
+    let first = timeout(secs(10), net::read_frame(&mut s)).await??.msg;
     if first["t"] == "pair_hello" {
         let offer = PairResult { key: key.into(), room: ROOM.into(), teacher: TEACHER.into() };
         let res = pair::pair_teacher(s, first, pin, &offer).await;
@@ -279,7 +286,7 @@ async fn handle_conn(
     let welcome = json!({"t": "welcome", "proof": auth::proof(key, "T", &ns), "nonce": nt,
         "teacher": TEACHER, "course": COURSE, "http": 47813});
     net::write_frame(&mut s, &welcome, &[]).await?;
-    let a = timeout(Duration::from_secs(10), net::read_frame(&mut s)).await??.msg;
+    let a = timeout(secs(10), net::read_frame(&mut s)).await??.msg;
     ensure!(a["t"] == "auth" && auth::verify(key, "S", &nt, a["proof"].as_str().unwrap_or("")), "bad auth {a}");
 
     let (r, w) = s.into_split();
@@ -351,9 +358,13 @@ fn field<'a>(msg: &'a Value, name: &str) -> &'a Value {
 }
 
 async fn run(f: impl std::future::Future<Output = Result<()>>) {
-    match timeout(Duration::from_secs(60), f).await {
+    // serialize and build outside the time budget, so queueing/compiling never counts against a test
+    let _serial: MutexGuard<'static, ()> = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    service_bin();
+    let budget = secs(60);
+    match timeout(budget, f).await {
         Ok(r) => r.unwrap(),
-        Err(_) => panic!("test exceeded 60 s"),
+        Err(_) => panic!("test exceeded {budget:?}"),
     }
 }
 
@@ -375,7 +386,7 @@ async fn fresh_service_is_unpaired_and_lists_rooms() {
         assert!(st["connected"].is_boolean(), "state.connected must be bool: {st}");
 
         let kid = auth::key_id(&t.key);
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + secs(15);
         loop {
             let r = agent.call(json!({"t": "svc_rooms"})).await?;
             let rooms = r["rooms"].as_array().ok_or_else(|| anyhow!("svc_rooms_r without rooms array: {r}"))?;
@@ -408,13 +419,13 @@ async fn pairing_with_wrong_then_right_pin() {
             .await?;
         assert_eq!(r["ok"], false, "wrong PIN must fail: {r}");
         assert!(r["error"].is_string(), "failed svc_pair_r should carry error: {r}");
-        let teacher_side = timeout(Duration::from_secs(20), t.pairs.recv()).await?.unwrap();
+        let teacher_side = timeout(secs(20), t.pairs.recv()).await?.unwrap();
         assert!(teacher_side.is_err(), "teacher must not accept a wrong PIN: {teacher_side:?}");
         assert_eq!(agent.state().await?["paired"], false);
         assert_ne!(svc.config()["key"], t.key.as_str(), "key stored after a wrong PIN");
 
         pair_ok(&mut agent, &t, "").await?;
-        let teacher_side = timeout(Duration::from_secs(5), t.pairs.recv()).await?.unwrap();
+        let teacher_side = timeout(secs(5), t.pairs.recv()).await?.unwrap();
         assert!(teacher_side.is_ok(), "teacher side of pairing: {teacher_side:?}");
         let st = agent.state().await?;
         assert_eq!(st["paired"], true, "{st}");
@@ -436,7 +447,7 @@ async fn paired_service_opens_encrypted_session_and_reports_agent_user() {
 
         if field(&sess.hello, "user") != "alice" {
             agent.hello("alice").await?;
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + secs(10);
             loop {
                 let f = recv_t(&mut sess.rx, "info", deadline.saturating_duration_since(Instant::now())).await?;
                 if field(&f.msg, "user") == "alice" {
@@ -446,7 +457,7 @@ async fn paired_service_opens_encrypted_session_and_reports_agent_user() {
         }
 
         // state reflects the teacher connection
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + secs(10);
         loop {
             let st = agent.state().await?;
             if st["connected"] == true {
@@ -470,13 +481,13 @@ async fn frames_forwarded_both_ways() {
         let bin: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
         let chat = json!({"t": "chat", "text": "hi"});
         sess.send(chat.clone(), &bin);
-        let f = recv_t(&mut agent.rx, "chat", Duration::from_secs(10)).await?;
+        let f = recv_t(&mut agent.rx, "chat", secs(10)).await?;
         assert_eq!(f.msg, chat);
         assert!(f.bin == bin, "binary part changed ({} bytes vs {})", f.bin.len(), bin.len());
 
         let hand = json!({"t": "hand", "on": true});
         agent.send(hand.clone(), b"xyz").await?;
-        let f = recv_t(&mut sess.rx, "hand", Duration::from_secs(10)).await?;
+        let f = recv_t(&mut sess.rx, "hand", secs(10)).await?;
         assert_eq!(f.msg, hand);
         assert_eq!(f.bin, b"xyz");
         Ok(())
@@ -506,7 +517,7 @@ async fn service_only_types_are_not_forwarded() {
         }
         // marker proves forwarding is live, so absence of the others is meaningful
         sess.send(json!({"t": "chat", "text": "marker"}), &[]);
-        let got = collect(&mut agent.rx, Duration::from_secs(3)).await;
+        let got = collect(&mut agent.rx, secs(3)).await;
         let ts = types(&got);
         assert!(ts.contains(&"chat".to_string()), "marker chat not forwarded: {ts:?}");
         for t in sent {
@@ -528,16 +539,16 @@ async fn command_respects_allow_commands() {
 
         let cmd = json!({"t": "command", "id": 1, "cmd": "echo lanlab-e2e"});
         sess.send(cmd.clone(), &[]);
-        let e = recv_t(&mut sess.rx, "err", Duration::from_secs(10)).await?.msg;
+        let e = recv_t(&mut sess.rx, "err", secs(10)).await?.msg;
         assert_eq!(e["what"], "command", "{e}");
         assert!(e["error"].is_string(), "{e}");
-        let ts = types(&collect(&mut agent.rx, Duration::from_secs(2)).await);
+        let ts = types(&collect(&mut agent.rx, secs(2)).await);
         assert!(!ts.contains(&"command".to_string()), "blocked command reached the agent: {ts:?}");
 
         let r = agent.call(json!({"t": "svc_cfg_set", "admin": "", "patch": {"allowCommands": true}})).await?;
         assert_eq!(r["ok"], true, "{r}");
         sess.send(cmd.clone(), &[]);
-        let f = recv_t(&mut agent.rx, "command", Duration::from_secs(10)).await?;
+        let f = recv_t(&mut agent.rx, "command", secs(10)).await?;
         assert_eq!(f.msg, cmd);
         Ok(())
     })
@@ -585,9 +596,9 @@ async fn second_agent_replaces_first() {
         let mut second = Agent::connect(&svc).await?;
         second.hello("bob").await?;
         sess.send(json!({"t": "chat", "text": "to-current"}), &[]);
-        let f = recv_t(&mut second.rx, "chat", Duration::from_secs(10)).await?;
+        let f = recv_t(&mut second.rx, "chat", secs(10)).await?;
         assert_eq!(f.msg["text"], "to-current");
-        let ts = types(&collect(&mut first.rx, Duration::from_secs(2)).await);
+        let ts = types(&collect(&mut first.rx, secs(2)).await);
         assert!(!ts.contains(&"chat".to_string()), "replaced agent still receives teacher frames: {ts:?}");
         Ok(())
     })

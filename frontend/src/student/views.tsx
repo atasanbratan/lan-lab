@@ -185,7 +185,7 @@ function TopicView({ v }: { v: Msg }) {
     return () => void un.then((f) => f());
   }, []);
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView(), [log]);
+  useEffect(() => { end.current?.scrollIntoView(); }, [log]);
   return (
     <div className="s-topic">
       <Title>Topic {v.n}</Title>

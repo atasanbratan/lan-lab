@@ -4,7 +4,8 @@ import { Dialog, fmtTime, prompt, toast, toastErr, useInterval } from "../../sha
 import { invoke, pickFile } from "../../shared/tauri";
 import { answerText, letter, QTYPES } from "../../shared/exam";
 import { closeDialog, displayName, openDialog, S, st, targets } from "../state";
-import { beginExam, continuePending, displayAnswers, ER, loadExamFile, printPaper, questionStats, recollect, saveResults, scoreBands, stopExam, suspendExam, wireExam } from "../examRun";
+import { beginExam, continuePending, displayAnswers, ER, loadExamFile, printPaper, recollect, saveResults, stopExam, suspendExam, wireExam } from "../examRun";
+import { questionStats, scoreBands } from "../logic/examStats.ts";
 import { chooseMedia } from "./media";
 
 export const openEditor = () =>
@@ -110,8 +111,8 @@ export function ExamInfoDialog() {
 }
 
 export function ScoreAnalysisDialog() {
-  const bands = scoreBands();
   const subs = Object.values(ER.get().subs);
+  const bands = scoreBands(subs);
   const max = Math.max(1, ...bands.map((b) => b.n));
   const scores = subs.map((s) => s.graded.score);
   const avg = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
@@ -134,7 +135,8 @@ export function ScoreAnalysisDialog() {
 export function QuestionAnalysisDialog() {
   const slots = ER.get().slots;
   const [slot, setSlot] = useState(Math.max(0, slots.findIndex((x) => x.exam)));
-  const rows = questionStats(slot);
+  const exam = slots[slot]?.exam;
+  const rows = exam ? questionStats(exam, Object.values(ER.get().subs).filter((x) => x.slot === slot)) : [];
   return (
     <Dialog title="Question analysis" onClose={closeDialog} width={760} height="80vh">
       <div className="row">Paper <select className="input" value={slot} onChange={(e) => setSlot(+e.target.value)}>{slots.map((x, i) => x.exam && <option key={i} value={i}>{letter(i)} — {x.exam.title}</option>)}</select></div>
