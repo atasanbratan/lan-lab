@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { FolderOpen, MessageCircle, Play, Square, Volume2 } from "lucide-react";
 import { MediaPlayer, toast } from "../../shared/ui";
 import { isVideo } from "../../shared/tauri";
-import { displayName, onlineIds, S, send, set, setVoice, st, targets } from "../state";
+import { displayName, onlineIds, S, send, set, setVoice, st, targets, tBanner } from "../state";
 import { chooseMedia, MediaFile, studentSrc, teacherSrc, useMediaSync } from "./media";
 import { t } from "../../shared/i18n";
 
@@ -28,11 +28,11 @@ export function InterpretPanel() {
     const others = onlineIds().filter((x) => x !== id);
     if (file) {
       const base = { t: "view", v: "media", url: studentSrc(file), video: isVideo(file.name), full: false, title: file.name };
-      send([id], { ...base, muted: false, banner: t("ip.please") });
-      send(others, { ...base, muted: true, banner: t("ip.interpreterIs", { name }), allowOriginal: true });
+      send([id], { ...base, muted: false, ...tBanner("ip.please") });
+      send(others, { ...base, muted: true, ...tBanner("ip.interpreterIs", { name }), allowOriginal: true });
     } else {
-      send([id], { t: "status", banner: t("ip.pleaseTeacher") });
-      send(others, { t: "status", banner: t("ip.interpreterIs", { name }) });
+      send([id], { t: "status", ...tBanner("ip.pleaseTeacher") });
+      send(others, { t: "status", ...tBanner("ip.interpreterIs", { name }) });
     }
     apply(id, teacherSource, false);
   };

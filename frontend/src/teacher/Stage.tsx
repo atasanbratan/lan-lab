@@ -74,6 +74,8 @@ function Icons({ onCtx }: { onCtx: (c: Ctx) => void }) {
   useEffect(() => {
     const move = (e: MouseEvent) => {
       if (!canvas.current) return;
+      // the button was released outside the window (or the mouseup got lost): end the drag instead of dragging a released icon
+      if (!(e.buttons & 1) && (drag.current || rubber)) return up();
       const p = pos(e);
       if (drag.current) {
         const d = drag.current;

@@ -3,7 +3,7 @@ import { Circle, Send, Square } from "lucide-react";
 import { invoke } from "../shared/tauri";
 import { Answers, letter, Paper, PaperQ } from "../shared/exam";
 import { confirm, fmtTime, toast, useInterval } from "../shared/ui";
-import { abs, Msg, S, set, toTeacher } from "./state";
+import { abs, Msg, recStart, S, set, toTeacher } from "./state";
 import { t } from "../shared/i18n";
 
 const Att = ({ list }: { list: { name: string; url: string }[] }) => (
@@ -15,7 +15,7 @@ const Att = ({ list }: { list: { name: string; url: string }[] }) => (
 
 function OralAnswer({ q, done, onDone, disabled }: { q: PaperQ; done: boolean; onDone: () => void; disabled: boolean }) {
   const [rec, setRec] = useState<string | null>(null);
-  const start = async () => setRec(await invoke<string>("rec_start", { name: `exam-q${q.n}-${Date.now()}.wav` }).catch((e) => (toast(String(e), true), null)));
+  const start = async () => setRec(await recStart(`exam-q${q.n}-${Date.now()}.wav`));
   const stop = async () => {
     await invoke("rec_stop");
     const p = rec;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Bookmark, Circle, Download, FileText, Lock, Play, Repeat, Send, Square } from "lucide-react";
 import { convertFileSrc, invoke, isVideo, labUrl, listen } from "../shared/tauri";
 import { fmtTime, loadPeaks, MediaPlayer, toast, useInterval, Vu, Waveform } from "../shared/ui";
-import { abs, Msg, pathOf, S, set, toTeacher } from "./state";
+import { abs, bannerOf, Msg, pathOf, recStart, S, set, toTeacher } from "./state";
 import { ExamView } from "./ExamView";
 import { t } from "../shared/i18n";
 
@@ -89,7 +89,7 @@ function MediaView({ v }: { v: Msg }) {
   return (
     <div className="s-media">
       {!v.full && <Title right={v.allowOriginal && <label className="check small"><input type="checkbox" checked={original} onChange={(e) => setOriginal(e.target.checked)} />{t("sv.original")}</label>}>{v.title}</Title>}
-      {v.banner && <div className="s-banner">{v.banner}</div>}
+      {v.banner && <div className="s-banner">{bannerOf(v)}</div>}
       <div className="s-video">
         <video ref={el} muted={!!v.muted && !original} src={abs(v.url)} autoPlay={v.autoplay} controls={!v.lock && !v.full} style={{ display: video ? undefined : "none" }} />
         {!video && <div className="s-audio"><Play size={40} /><span>{v.title}</span></div>}
@@ -106,8 +106,7 @@ function useRecorder() {
   const [level, setLevel] = useState(0);
   useInterval(() => invoke<number>("rec_level").then(setLevel), rec ? 120 : null);
   const start = async (name: string) => {
-    const p = await invoke<string>("rec_start", { name: `${name}-${Date.now()}.wav` }).catch((e) => (toast(String(e), true), null));
-    setRec(p);
+    setRec(await recStart(`${name}-${Date.now()}.wav`));
   };
   const stop = async () => {
     await invoke("rec_stop").catch(() => {});

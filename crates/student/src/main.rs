@@ -494,6 +494,8 @@ fn list_study() -> Vec<Value> {
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_none_or(|x| x != "part"))
+        // Office lock files (~$x.docx) and dot files are not study material
+        .filter(|e| !e.file_name().to_string_lossy().starts_with(['~', '.']))
         .map(|e| json!({"name": e.file_name().to_string_lossy(), "path": e.path()}))
         .collect()
 }
@@ -706,3 +708,6 @@ fn main() {
 
 /// Handle for the video thread, which starts before the Tauri app exists.
 static APP: std::sync::LazyLock<Arc<Mutex<Option<AppHandle>>>> = std::sync::LazyLock::new(Arc::default);
+
+#[cfg(test)]
+mod tests;

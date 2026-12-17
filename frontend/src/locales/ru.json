@@ -988,5 +988,6 @@
   "lg.none": "Лицензии ещё не выдавались",
   "lg.count": "выдано: {n} · список хранится в licenses.json рядом с ключом",
   "lg.closeKey": "Закрыть ключ",
-  "sp.about": "LanLab Student {v} — {host} · Продавец: {name} · {web} · {email} · {phone}"
+  "sp.about": "LanLab Student {v} — {host} · Продавец: {name} · {web} · {email} · {phone}",
+  "err.noMic": "Микрофон не найден — подключите его и попробуйте снова"
 }

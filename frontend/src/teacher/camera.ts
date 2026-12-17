@@ -6,8 +6,12 @@ import { t } from "../shared/i18n";
 
 let stream: MediaStream | null = null;
 let timer: number | undefined;
+let opening = false;
 
 export async function startCamera() {
+  // a second click while the camera opens would start a second stream that Stop never ends
+  if (opening) return;
+  opening = true;
   try {
     await stopCast();
     stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false });
@@ -35,6 +39,8 @@ export async function startCamera() {
   } catch (e) {
     toastErr(t("cam.err", { error: String(e) }));
     halt();
+  } finally {
+    opening = false;
   }
 }
 

@@ -4,6 +4,9 @@ import { toast, toastErr } from "../shared/ui";
 import { G, routesFor, type Voice } from "./logic/routes.ts";
 import { t } from "../shared/i18n";
 
+/** A student banner: the key goes along so each student shows it in its own language; `banner` is for older students. */
+export const tBanner = (key: string, vars?: Record<string, string | number>) => ({ banner: t(key, vars), bannerKey: key, bannerVars: vars });
+
 export { G, type Voice };
 
 export interface StudentInfo {

@@ -988,5 +988,6 @@
   "lg.none": "No licenses issued yet",
   "lg.count": "{n} issued · list stored in licenses.json next to the key",
   "lg.closeKey": "Close key",
-  "sp.about": "LanLab Student {v} — {host} · Seller: {name} · {web} · {email} · {phone}"
+  "sp.about": "LanLab Student {v} — {host} · Seller: {name} · {web} · {email} · {phone}",
+  "err.noMic": "No microphone found — plug one in and try again"
 }

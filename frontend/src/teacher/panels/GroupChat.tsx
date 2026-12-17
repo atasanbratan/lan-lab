@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Play, Square } from "lucide-react";
 import { toast, useInterval } from "../../shared/ui";
-import { displayName, onlineIds, S, send, set, setVoice, st, Voice } from "../state";
+import { displayName, onlineIds, S, send, set, setVoice, st, tBanner, Voice } from "../state";
 import { How, makeGroups } from "../logic/groups.ts";
 import { t } from "../../shared/i18n";
 
@@ -37,7 +37,7 @@ export function GroupChatPanel() {
   };
   const start = () => {
     if (!groups.length) return toast(t("gc.makeFirst"), true);
-    groups.forEach((g, i) => g.forEach((id) => send([id], { t: "status", group: i + 1, members: g.filter((x) => x !== id).map((x) => displayName(st().students[x])), banner: t("gc.banner", { n: i + 1 }) })));
+    groups.forEach((g, i) => g.forEach((id) => send([id], { t: "status", group: i + 1, members: g.filter((x) => x !== id).map((x) => displayName(st().students[x])), ...tBanner("gc.banner", { n: i + 1 }) })));
     apply(cur, mode);
   };
   const stop = () => {

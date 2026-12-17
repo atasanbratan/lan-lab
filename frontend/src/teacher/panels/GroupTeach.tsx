@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Crown, Play, Settings, Square } from "lucide-react";
 import { invoke, labUrl } from "../../shared/tauri";
 import { toast, useInterval } from "../../shared/ui";
-import { displayName, G, openDialog, S, saveCfg, send, st } from "../state";
+import { displayName, G, openDialog, S, saveCfg, send, st, tBanner } from "../state";
 import { onStudentMsg } from "../hub";
 import { t } from "../../shared/i18n";
 
@@ -69,7 +69,7 @@ export function GroupTeachPanel() {
     if (!ready.length) return toast(t("gt.needLeader"), true);
     groups.forEach((x, i) => {
       const names = x.members.map((m) => displayName(st().students[m] ?? { id: m, info: { name: m } } as any));
-      send(x.members, { t: "status", group: i + 1, members: names, banner: t("gt.banner", { name: x.name }) });
+      send(x.members, { t: "status", group: i + 1, members: names, ...tBanner("gt.banner", { name: x.name }) });
       if (x.leader) send([x.leader], { t: "leader", on: true, group: i + 1, name: x.name, perms: x.perms ?? [] });
     });
     setLive(true);

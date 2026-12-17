@@ -29,7 +29,7 @@
     default_dir: ({ kind }) => `C:/Users/t/Documents/LanLab/${kind}`,
     audio_devices: () => ["Microphone (USB Audio)", "Headset Microphone"],
     audio_level: () => 0.2,
-    rec_start: ({ path, name }) => path || `C:/Users/t/Documents/LanLab/Recordings/${name || "lesson.wav"}`,
+    rec_start: ({ path, name }) => E.noMic ? Promise.reject("no microphone") : path ||`C:/Users/t/Documents/LanLab/Recordings/${name || "lesson.wav"}`,
     share: ({ path }) => `/f/tok123/${String(path).split(/[\\/]/).pop()}`,
     send_files: () => "tid1",
     read_text: ({ path }) => Promise.reject(`file not found: ${path}`),

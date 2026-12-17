@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Drama, FolderOpen, MessageSquare, Radio, Square, UserPlus } from "lucide-react";
 import { MediaPlayer, toast } from "../../shared/ui";
 import { isVideo } from "../../shared/tauri";
-import { displayName, onlineIds, openDialog, S, send, set, setVoice, targets } from "../state";
+import { displayName, onlineIds, openDialog, S, send, set, setVoice, targets, tBanner } from "../state";
 import { chooseMedia, MediaFile, studentSrc, teacherSrc, useMediaSync } from "./media";
 import { t } from "../../shared/i18n";
 
@@ -41,7 +41,7 @@ export function RolePlayPanel() {
     setActors(ids);
     setActing(true);
     setVoice({ kind: "roleplay", actors: ids });
-    send(ids, { t: "status", banner: t("rpl.yourTurn") });
+    send(ids, { t: "status", ...tBanner("rpl.yourTurn") });
   };
   return (
     <>
