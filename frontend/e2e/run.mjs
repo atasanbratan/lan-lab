@@ -1064,6 +1064,37 @@ async function main() {
       await waitFor(btn("Play to students"), "stopped");
       item('"Stop" while acting sends an empty status banner to the actors', (await cleared(c0)) === 1, `${await cleared(c0)} clearing send(s)`);
     });
+
+    // regression (Windows WebView2): a grid-placed 720p video grew the player's screen and covered the transport bar
+    await runCase("19 video dialog: a 720p clip leaves Play clickable", async () => {
+      await teacher();
+      await evaluate(pickClip);
+      await click(tool("Video"));
+      const open = `document.querySelector('.player .bar button[title="Open"]')`;
+      await waitFor(open, "video dialog");
+      await click(open);
+      await waitFor(`document.querySelector(".player video")`, "video element");
+      // the mock serves no media files (and headless MediaRecorder writes empty WebM): feed the player's <video> the
+      // browser's fake 1280x720 camera, which gives it a real 720px intrinsic height like the clip on the Windows PC
+      const size = await evaluate(`(async () => {
+        const v = document.querySelector(".player video");
+        const meta = new Promise((r, j) => { v.addEventListener("loadedmetadata", r, { once: true }); setTimeout(() => j(new Error("no loadedmetadata, media error " + (v.error && v.error.code))), 5000); });
+        v.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: { exact: 1280 }, height: { exact: 720 } } });
+        await meta;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return v.videoWidth + "x" + v.videoHeight;
+      })()`);
+      const r = await evaluate(`(() => {
+        const v = document.querySelector(".player video"), bar = document.querySelector(".player .bar");
+        const play = [...bar.querySelectorAll("button")].find((b) => b.title === "Play" || b.title === "Pause");
+        const b = play.getBoundingClientRect(), hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+        return { onTop: !!hit && play.contains(hit), hit: hit ? hit.tagName + "." + hit.getAttribute("class") : "nothing", videoBottom: v.getBoundingClientRect().bottom, barTop: bar.getBoundingClientRect().top };
+      })()`);
+      const file = await shot("19 video dialog 720p");
+      item(`clip loaded (${size})`, size === "1280x720", size, file);
+      item("Play button is on top (elementFromPoint)", r.onTop, `hit ${r.hit}`, file);
+      item("video ends above the transport bar", r.videoBottom <= r.barTop + 0.5, `video bottom ${r.videoBottom}, bar top ${r.barTop}`, file);
+    });
   } finally {
     await cleanup(browserWs);
   }
