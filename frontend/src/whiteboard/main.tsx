@@ -121,7 +121,10 @@ function App() {
 
   const down = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
-    if (tool === "text") return setTyping({ x: e.clientX, y: e.clientY, text: "" });
+    if (tool === "text") {
+      e.preventDefault(); // else the click's default focus change blurs the new input at once, which drops it
+      return setTyping({ x: e.clientX, y: e.clientY, text: "" });
+    }
     (e.target as Element).setPointerCapture(e.pointerId);
     setLive({ tool, color, width, pts: [[e.clientX, e.clientY]] });
   };

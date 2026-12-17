@@ -163,27 +163,27 @@ fn file_signature_round_trip_and_rejections() {
     let (sk, pk) = generate_keypair();
     let (_, other) = generate_keypair();
     let data: Vec<u8> = (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect();
-    let sig = sign_file(&data, &sk).unwrap();
+    let sig = sign_file(&data, "1.0.0", &sk).unwrap();
     assert_eq!(sig.len(), 128, "{sig}");
     assert!(is_hex(&sig));
-    assert!(verify_file(&data, &sig, &pk), "good signature rejected");
+    assert!(verify_file(&data, "1.0.0", &sig, &pk), "good signature rejected");
 
     for i in [0, data.len() / 2, data.len() - 1] {
         let mut bad = data.clone();
         bad[i] ^= 1;
-        assert!(!verify_file(&bad, &sig, &pk), "one flipped byte at {i} accepted");
+        assert!(!verify_file(&bad, "1.0.0", &sig, &pk), "one flipped byte at {i} accepted");
     }
-    assert!(!verify_file(&data[..data.len() - 1], &sig, &pk), "truncated file accepted");
-    assert!(!verify_file(&data, &sig, &other), "wrong public key accepted");
-    assert!(!verify_file(&data, &flip_char(&sig, 10), &pk), "tampered sig accepted");
+    assert!(!verify_file(&data[..data.len() - 1], "1.0.0", &sig, &pk), "truncated file accepted");
+    assert!(!verify_file(&data, "1.0.0", &sig, &other), "wrong public key accepted");
+    assert!(!verify_file(&data, "1.0.0", &flip_char(&sig, 10), &pk), "tampered sig accepted");
     for junk in ["", "zz", "00"] {
-        assert!(!verify_file(&data, junk, &pk), "junk sig {junk:?} accepted");
+        assert!(!verify_file(&data, "1.0.0", junk, &pk), "junk sig {junk:?} accepted");
     }
-    assert!(!verify_file(&data, &sig, "not-a-key"));
+    assert!(!verify_file(&data, "1.0.0", &sig, "not-a-key"));
 
-    let empty = sign_file(b"", &sk).unwrap();
-    assert!(verify_file(b"", &empty, &pk));
-    assert!(sign_file(&data, "bad-secret").is_err());
+    let empty = sign_file(b"", "1.0.0", &sk).unwrap();
+    assert!(verify_file(b"", "1.0.0", &empty, &pk));
+    assert!(sign_file(&data, "1.0.0", "bad-secret").is_err());
 }
 
 // ---------------- encrypted vendor key ----------------

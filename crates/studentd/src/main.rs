@@ -119,14 +119,24 @@ pub struct Svc {
 
 impl Svc {
     fn save(&self) -> Result<()> {
-        let tmp = self.cfg_path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&*self.cfg.lock().unwrap())?)?;
-        std::fs::rename(&tmp, &self.cfg_path)?;
-        Ok(())
+        let data = serde_json::to_vec_pretty(&*self.cfg.lock().unwrap())?;
+        Ok(sys::write_atomic(&self.cfg_path, &data)?)
     }
+    /// Use `check_admin` for passwords from the agent (throttled); this one is the bare check.
+    /// A correct password stored in the old hash format is re-hashed.
     fn admin_ok(&self, pw: &str) -> bool {
-        let c = self.cfg.lock().unwrap();
-        auth::hash_password(&c.salt, pw) == c.admin
+        {
+            let mut c = self.cfg.lock().unwrap();
+            if !auth::verify_password(&c.salt, pw, &c.admin) {
+                return false;
+            }
+            if auth::hash_is_current(&c.admin) {
+                return true;
+            }
+            c.admin = auth::hash_password(&c.salt, pw);
+        }
+        self.save().map_err(|e| logln!("saving re-hashed admin password: {e:#}")).ok();
+        true
     }
     fn name(&self) -> String {
         let n = self.cfg.lock().unwrap().name.trim().to_string();
@@ -323,8 +333,12 @@ async fn on_teacher(svc: &Arc<Svc>, f: net::Frame) {
                 // the teacher sends it on every join: only write the config when it changes
                 let changed = {
                     let mut c = svc.cfg.lock().unwrap();
-                    let h = auth::hash_password(&c.salt, &s("password"));
-                    std::mem::replace(&mut c.admin, h) != c.admin
+                    let pw = s("password");
+                    let same = auth::hash_is_current(&c.admin) && auth::verify_password(&c.salt, &pw, &c.admin);
+                    if !same {
+                        c.admin = auth::hash_password(&c.salt, &pw);
+                    }
+                    !same
                 };
                 if changed {
                     svc.save()?;
@@ -370,6 +384,9 @@ fn version(v: &str) -> Vec<u64> {
 /// `update` from the teacher: download the package from the teacher's media server, check the vendor
 /// signature and that it is newer, then install it detached. Replies `update_r`.
 async fn update(svc: Arc<Svc>, m: Value) {
+    // one update at a time: they share the download dir and file
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
     let teacher = svc.teacher.lock().unwrap().clone();
     let dir = svc.cfg_path.with_file_name("updates");
     let r = tokio::task::spawn_blocking(move || do_update(&teacher, &m, &dir)).await.unwrap_or_else(|e| Err(anyhow!("{e}")));
@@ -401,7 +418,8 @@ fn do_update(teacher: &Value, m: &Value, dir: &Path) -> Result<bool> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(&name);
     sys::download(&url, &path, |_, _| {})?;
-    if !license::verify_file(&std::fs::read(&path)?, m["sig"].as_str().unwrap_or("").trim(), license::vendor_public_key()) {
+    // the signature covers the version too, so an old package can't be relabelled as newer
+    if !license::verify_file(&std::fs::read(&path)?, ver, m["sig"].as_str().unwrap_or("").trim(), license::vendor_public_key()) {
         std::fs::remove_file(&path).ok();
         bail!("bad signature: {name} is not signed by the LanLab vendor");
     }
@@ -553,10 +571,10 @@ async fn svc_request(svc: Arc<Svc>, m: Value, tx: mpsc::Sender<Out>) {
         "svc_state" => json!({"state": svc.state()}),
         "svc_rooms" => json!({"rooms": rooms().await}),
         "svc_pair" => status(do_pair(&svc, &m).await),
-        "svc_unpair" => status(if svc.admin_ok(&s("admin")) { svc.unpair() } else { Err(anyhow!("wrong administrator password")) }),
-        "svc_cfg_set" => status(cfg_set(&svc, &s("admin"), &m["patch"])),
-        "svc_check_admin" => json!({"ok": svc.admin_ok(&s("password"))}),
-        "svc_diag" if svc.admin_ok(&s("admin")) => {
+        "svc_unpair" => status(if check_admin(&svc, &s("admin")).await { svc.unpair() } else { Err(anyhow!("wrong administrator password")) }),
+        "svc_cfg_set" => status(if check_admin(&svc, &s("admin")).await { cfg_set(&svc, &m["patch"]) } else { Err(anyhow!("wrong administrator password")) }),
+        "svc_check_admin" => json!({"ok": check_admin(&svc, &s("password")).await}),
+        "svc_diag" if check_admin(&svc, &s("admin")).await => {
             let log = labcore::diag::log_tail(&svc.cfg_path.with_file_name("studentd.log"), DIAG_LOG_BYTES);
             let cfg = serde_json::to_value(&*svc.cfg.lock().unwrap()).unwrap_or_default();
             json!({"ok": true, "log": String::from_utf8_lossy(&log), "config": labcore::diag::redact_config(&cfg)})
@@ -566,6 +584,18 @@ async fn svc_request(svc: Arc<Svc>, m: Value, tx: mpsc::Sender<Out>) {
     };
     reply["t"] = json!(format!("{t}_r"));
     tx.send((reply, vec![])).await.ok();
+}
+
+/// Admin password check for requests from the agent (any local user can talk to the IPC port):
+/// checks run one at a time and a wrong guess holds the turn for 1 s, so guessing is slow.
+async fn check_admin(svc: &Svc, pw: &str) -> bool {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let ok = svc.admin_ok(pw);
+    if !ok {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    ok
 }
 
 async fn rooms() -> Vec<Value> {
@@ -578,7 +608,7 @@ async fn rooms() -> Vec<Value> {
 
 async fn do_pair(svc: &Arc<Svc>, m: &Value) -> Result<()> {
     let paired = !svc.cfg.lock().unwrap().key.is_empty();
-    if paired && !svc.admin_ok(m["admin"].as_str().unwrap_or("")) {
+    if paired && !check_admin(svc, m["admin"].as_str().unwrap_or("")).await {
         bail!("wrong administrator password");
     }
     let pin = m["pin"].as_str().unwrap_or("").trim();
@@ -606,8 +636,8 @@ async fn do_pair(svc: &Arc<Svc>, m: &Value) -> Result<()> {
     Ok(())
 }
 
-fn cfg_set(svc: &Svc, admin: &str, patch: &Value) -> Result<()> {
-    ensure!(svc.admin_ok(admin), "wrong administrator password");
+/// Caller checked the admin password.
+fn cfg_set(svc: &Svc, patch: &Value) -> Result<()> {
     {
         let mut c = svc.cfg.lock().unwrap();
         if let Some(n) = patch["name"].as_str() {
@@ -639,7 +669,7 @@ pub fn serve(service: bool, stop: impl std::future::Future<Output = ()> + Send +
     prepare_dir(&dir)?;
     labcore::diag::init_log(&dir.join("studentd.log"), LOG_MAX);
     let cfg_path = dir.join("studentd.json");
-    let cfg: Cfg = std::fs::read(&cfg_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let cfg: Cfg = sys::load_json(&cfg_path).unwrap_or_default();
     let svc = Arc::new(Svc {
         cfg_path,
         cfg: Mutex::new(cfg),

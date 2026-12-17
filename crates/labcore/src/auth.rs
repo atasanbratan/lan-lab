@@ -36,9 +36,31 @@ pub fn verify(key: &str, role: &str, nonce: &str, proof: &str) -> bool {
     unhex(proof).is_some_and(|p| mac(key, role, nonce).verify_slice(&p).is_ok())
 }
 
-/// Password hash for local admin/account passwords (salted per install).
+const SCRYPT_PREFIX: &str = "scrypt1$";
+
+/// Password hash for local admin/account passwords (salted per install):
+/// `scrypt1$<hex>` = scrypt(log_n 14, r 8, p 1, 32 bytes) of `pw` with `salt`.
 pub fn hash_password(salt: &str, pw: &str) -> String {
+    let params = scrypt::Params::new(14, 8, 1, 32).expect("valid scrypt params");
+    let mut out = [0u8; 32];
+    scrypt::scrypt(pw.as_bytes(), salt.as_bytes(), &params, &mut out).expect("32-byte output is valid");
+    format!("{SCRYPT_PREFIX}{}", hex(&out))
+}
+
+/// Single SHA-256 hash of releases before stage 5; only verified, never written.
+fn legacy_hash(salt: &str, pw: &str) -> String {
     hex(&Sha256::new().chain_update(salt).chain_update(b"|").chain_update(pw).finalize())
+}
+
+/// Check `pw` against a stored hash in either format.
+pub fn verify_password(salt: &str, pw: &str, stored: &str) -> bool {
+    let h = if stored.starts_with(SCRYPT_PREFIX) { hash_password(salt, pw) } else { legacy_hash(salt, pw) };
+    !stored.is_empty() && h.len() == stored.len() && h.bytes().zip(stored.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
+}
+
+/// False for an old-format hash that should be replaced by `hash_password` after a successful check.
+pub fn hash_is_current(stored: &str) -> bool {
+    stored.starts_with(SCRYPT_PREFIX)
 }
 
 pub fn random_key(len: usize) -> String {
@@ -75,6 +97,12 @@ mod tests {
         let k = new_classroom_key();
         assert!(k.len() == 64 && k.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_eq!(key_id(&k).len(), 16);
+        let h = hash_password("salt", "pw");
+        assert!(hash_is_current(&h) && verify_password("salt", "pw", &h));
+        assert!(!verify_password("salt", "px", &h) && !verify_password("salz", "pw", &h));
+        let old = legacy_hash("salt", "pw");
+        assert!(!hash_is_current(&old) && verify_password("salt", "pw", &old) && !verify_password("salt", "", &old));
+        assert!(!verify_password("salt", "pw", ""));
         let p = new_pin();
         assert!(p.len() == 6 && p.bytes().all(|c| c.is_ascii_digit()));
     }

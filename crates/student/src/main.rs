@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -35,6 +35,8 @@ struct St {
     audio: Audio,
     vrx: VideoRx,
     vtx: Arc<VideoTx>,
+    /// Class audio/video key from the teacher (`media_key`), shared by audio, vrx and vtx.
+    media: net::MediaKey,
     caster: Mutex<Option<Caster>>,
     frames: Arc<Mutex<HashMap<u8, Vec<u8>>>>,
     thumbs: Mutex<Option<Arc<AtomicBool>>>,
@@ -236,6 +238,7 @@ fn handle(app: &AppHandle, f: net::Frame) {
             "ping" => {}
             "audio" => st.audio.set_routes(&bytes(&m["listen"]), &bytes(&m["talk"])),
             "video" => st.vrx.set_groups(&bytes(&m["groups"])),
+            "media_key" => anyhow::ensure!(st.media.set_hex(&s("key")), "bad media key"),
             "file" => recv_file(app, m, &f.bin)?,
             "thumbs" => thumbs(app, m),
             "input" => sys::inject(m.clone()),
@@ -277,7 +280,7 @@ fn handle(app: &AppHandle, f: net::Frame) {
         logln!("{t}: {e:#}");
         st.send(json!({"t": "err", "what": t, "error": e.to_string()}), vec![]).ok();
     }
-    if !matches!(t.as_str(), "ping" | "file" | "input" | "thumbs") {
+    if !matches!(t.as_str(), "ping" | "file" | "input" | "thumbs" | "media_key") {
         app.emit("cmd", m).ok();
     }
 }
@@ -508,6 +511,8 @@ fn open_path(path: String) -> Res<()> {
 /// "panel" normal window, "full" full-screen on top (broadcast/lock/exam), "hidden" tray only.
 #[tauri::command]
 fn window_mode(app: AppHandle, mode: String) -> Res<()> {
+    static GEN: AtomicU64 = AtomicU64::new(0);
+    let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let w = app.get_webview_window("main").ok_or("no window")?;
     match mode.as_str() {
         "full" => {
@@ -515,6 +520,14 @@ fn window_mode(app: AppHandle, mode: String) -> Res<()> {
             w.set_always_on_top(true).ok();
             w.set_fullscreen(true).map_err(er)?;
             w.set_focus().ok();
+            // GTK/X11 drops the fullscreen request while a just-shown window is not mapped yet (seen on Zorin 18).
+            let w = w.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                if GEN.load(Ordering::SeqCst) == gen {
+                    w.set_fullscreen(true).ok();
+                }
+            });
         }
         "hidden" => {
             w.set_fullscreen(false).ok();
@@ -522,8 +535,25 @@ fn window_mode(app: AppHandle, mode: String) -> Res<()> {
             w.hide().map_err(er)?;
         }
         _ => {
+            static WIDE: AtomicBool = AtomicBool::new(false);
             w.set_fullscreen(false).ok();
-            w.set_always_on_top(mode == "top").ok();
+            w.set_always_on_top(mode != "panel").ok();
+            // "window" (a screen or video in a window) gets 70% of the monitor; leaving it restores the 400x600 panel.
+            let wide = mode == "window";
+            if WIDE.swap(wide, Ordering::SeqCst) != wide {
+                let ((mx, my), (mw, mh)) = match w.current_monitor().ok().flatten() {
+                    Some(m) => {
+                        let (p, s) = (m.position().to_logical::<f64>(m.scale_factor()), m.size().to_logical::<f64>(m.scale_factor()));
+                        ((p.x, p.y), (s.width, s.height))
+                    }
+                    None => ((0.0, 0.0), (1280.0, 800.0)),
+                };
+                let (ww, wh) = if wide { (mw * 0.7, mh * 0.7) } else { (400.0, 600.0) };
+                // shortcut: on Zorin (Mutter, X11) the window ends up right-aligned, not centred, whatever the
+                // order of these two calls; it stays fully on screen. Revisit if a WM-specific fix is needed.
+                w.set_position(tauri::LogicalPosition::new(mx + (mw - ww) / 2.0, my + (mh - wh) / 2.0)).ok();
+                w.set_size(tauri::LogicalSize::new(ww, wh)).ok();
+            }
             w.show().map_err(er)?;
             w.unminimize().ok();
             w.set_focus().ok();
@@ -580,15 +610,16 @@ fn main() {
     let ch = 1;
     let ip = net::primary_ip();
     let frames: Arc<Mutex<HashMap<u8, Vec<u8>>>> = Arc::default();
+    let media = net::MediaKey::default();
     let st = St {
         out: Mutex::default(),
         pending: Mutex::default(),
         teacher: Mutex::new(Value::Null),
-        audio: Audio::new(ch, ip).expect("audio sockets"),
+        audio: Audio::new(ch, ip, media.clone()).expect("audio sockets"),
         vrx: {
             let f = frames.clone();
             let app_slot: Arc<Mutex<Option<AppHandle>>> = APP.clone();
-            VideoRx::new(ch, ip, move |g, jpeg| {
+            VideoRx::new(ch, ip, media.clone(), move |g, jpeg| {
                 f.lock().unwrap().insert(g, jpeg);
                 if let Some(a) = app_slot.lock().unwrap().as_ref() {
                     a.emit("frame", g).ok();
@@ -596,7 +627,8 @@ fn main() {
             })
             .expect("video socket")
         },
-        vtx: Arc::new(VideoTx::new(ch, ip).expect("video socket")),
+        vtx: Arc::new(VideoTx::new(ch, ip, media.clone()).expect("video socket")),
+        media,
         caster: Mutex::default(),
         frames,
         thumbs: Mutex::default(),

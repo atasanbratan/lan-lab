@@ -242,8 +242,8 @@ function LicenseSection() {
     <fieldset><legend>{t("lic.license")}</legend>
       <table className="grid"><tbody>
         {rows.map(([k, v]) => <tr key={k}><th style={{ width: 120 }}>{k}</th><td>{v}</td></tr>)}
-        <tr><th>{t("lic.machine")}</th><td className="row"><span className="kbd">{lic.machine}</span>
-          <button className="btn sm ghost" title={t("lic.copyCode")} onClick={() => navigator.clipboard.writeText(lic.machine).then(() => toast(t("lic.copied")), toastErr)}><Copy size={12} />{t("lic.copy")}</button></td></tr>
+        <tr><th>{t("lic.machine")}</th><td><div className="row"><span className="kbd">{lic.machine}</span>
+          <button className="btn sm ghost" title={t("lic.copyCode")} onClick={() => navigator.clipboard.writeText(lic.machine).then(() => toast(t("lic.copied")), toastErr)}><Copy size={12} />{t("lic.copy")}</button></div></td></tr>
       </tbody></table>
       <div className="row"><button className="btn" onClick={load}><FileKey size={14} />{t("lic.loadBtn")}</button>
         <span className="muted small grow">{t("lic.hint")}</span></div>

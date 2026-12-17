@@ -1,5 +1,5 @@
 // Student events → teacher state. Feature panels subscribe with `onStudentMsg`.
-import { listen } from "../shared/tauri";
+import { invoke, listen } from "../shared/tauri";
 import { createStore } from "../shared/store";
 import { toast } from "../shared/ui";
 import { displayName, patchStudent, reapplyVoiceTo, S, send, st, StudentInfo, G, License } from "./state";
@@ -39,28 +39,34 @@ function place(id: string) {
   }
 }
 
+function join(p: { id: string; info: StudentInfo }) {
+  place(p.id);
+  S.set((s) => ({
+    students: { ...s.students, [p.id]: { ...(s.students[p.id] ?? {}), id: p.id, info: p.info, online: true, hand: false, wayland: false } },
+    order: s.order.includes(p.id) ? s.order : [...s.order, p.id],
+  }));
+  // bring a late joiner into whatever is running
+  const s = st();
+  if (s.voice.kind !== "none") reapplyVoiceTo(p.id);
+  if (s.cast) {
+    send([p.id], { t: "video", groups: [G.CLASS] });
+    send([p.id], { t: "view", v: "screen", g: G.CLASS, full: !s.cfg!.settings.castWindowed, title: t("hub.teacherScreen") });
+  }
+  const pol = s.cfg!.settings;
+  send([p.id], { t: "policy", lockOnLoss: !!pol.lockOnLoss, hideTray: !!pol.hideTray, handClear: pol.handClear ?? 0, lockImage: pol.lockText ?? "" });
+  if (s.cfg!.urlFilter || s.cfg!.procFilter) {
+    const u = s.cfg!.urlFilter, pr = s.cfg!.procFilter;
+    send([p.id], { t: "netfilter", url: u && { mode: u.mode, list: u.mode === "white" ? u.white : u.black }, proc: pr && { mode: pr.mode, list: pr.mode === "white" ? pr.white : pr.black } });
+  }
+}
+
+/** After sign-in: add students that are already connected (a reloaded page missed their `join`). */
+export const syncStudents = () => invoke<{ id: string; info: StudentInfo }[] | null>("students").then((l) => l?.forEach(join)).catch(() => {});
+
 export function startHub() {
   listen<{ ev: string; id: string; info: StudentInfo }>("student", ({ payload: p }) => {
-    if (p.ev === "join") {
-      place(p.id);
-      S.set((s) => ({
-        students: { ...s.students, [p.id]: { ...(s.students[p.id] ?? {}), id: p.id, info: p.info, online: true, hand: false, wayland: false } },
-        order: s.order.includes(p.id) ? s.order : [...s.order, p.id],
-      }));
-      // bring a late joiner into whatever is running
-      const s = st();
-      if (s.voice.kind !== "none") reapplyVoiceTo(p.id);
-      if (s.cast) {
-        send([p.id], { t: "video", groups: [G.CLASS] });
-        send([p.id], { t: "view", v: "screen", g: G.CLASS, full: !s.cfg!.settings.castWindowed, title: t("hub.teacherScreen") });
-      }
-      const pol = s.cfg!.settings;
-      send([p.id], { t: "policy", lockOnLoss: !!pol.lockOnLoss, hideTray: !!pol.hideTray, handClear: pol.handClear ?? 0, lockImage: pol.lockText ?? "" });
-      if (s.cfg!.urlFilter || s.cfg!.procFilter) {
-        const u = s.cfg!.urlFilter, pr = s.cfg!.procFilter;
-        send([p.id], { t: "netfilter", url: u && { mode: u.mode, list: u.mode === "white" ? u.white : u.black }, proc: pr && { mode: pr.mode, list: pr.mode === "white" ? pr.white : pr.black } });
-      }
-    } else if (p.ev === "info") {
+    if (p.ev === "join") join(p);
+    else if (p.ev === "info") {
       const s = st().students[p.id];
       if (s) patchStudent(p.id, { info: { ...s.info, ...p.info } });
     } else {

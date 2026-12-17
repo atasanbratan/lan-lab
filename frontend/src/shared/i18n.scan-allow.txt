@@ -8,5 +8,3 @@ licensegen/main.tsx :: LanLab License Manager
 teacher/dialogs/config.tsx :: CD-ROM
 editor/main.tsx :: colour|color
 licensegen/main.tsx :: XXXX-XXXX-XXXX-XXXX
-# exercise button label (same in every language)
-student/overlays.tsx :: BUZZ!

@@ -90,7 +90,7 @@ export function ExercisePanel() {
         <textarea className="input" rows={4} value={text} disabled={live} onChange={(e) => setText(e.target.value)} placeholder={kind === "buzz" ? t("exr.phBuzz") : t("exr.ph")} />
         {kind === "choice" && (
           <>
-            <div className="row">{t("exr.options")} <select className="input" value={n} disabled={live} onChange={(e) => setN(+e.target.value)}>{[2, 3, 4, 5, 6, 7, 8].map((x) => <option key={x}>{x}</option>)}</select>
+            <div className="row wrap">{t("exr.options")} <select className="input" style={{ width: 64, flex: "none" }} value={n} disabled={live} onChange={(e) => setN(+e.target.value)}>{[2, 3, 4, 5, 6, 7, 8].map((x) => <option key={x}>{x}</option>)}</select>
               <span className="muted small">{t("exr.correct")}</span>
               {Array.from({ length: n }, (_, k) => <label key={k} className="check"><input type="checkbox" checked={correct.includes(k)} onChange={(e) => setCorrect(e.target.checked ? [...correct, k] : correct.filter((x) => x !== k))} />{letter(k)}</label>)}
             </div>

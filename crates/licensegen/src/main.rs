@@ -60,11 +60,9 @@ fn read_list(key: &Path) -> Res<Vec<Record>> {
     }
 }
 
-/// Write via a temp file so a crash never leaves a half-written file.
+/// Write via a synced temp file so a crash never leaves a half-written file.
 fn write_atomic(path: &Path, data: &str) -> Res<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data).map_err(er)?;
-    std::fs::rename(&tmp, path).map_err(er)
+    labcore::sys::write_atomic(path, data.as_bytes()).map_err(er)
 }
 
 fn open_key(st: &St, path: PathBuf, secret: String) -> Res<KeyInfo> {

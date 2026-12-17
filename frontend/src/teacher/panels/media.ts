@@ -1,5 +1,5 @@
 // Keep students' media players in step with a teacher-side <video>.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { mediaFilter, baseName, pickFile } from "../../shared/tauri";
 import { toastErr } from "../../shared/ui";
 import { lanUrl, localUrl, send, share } from "../state";
@@ -27,7 +27,6 @@ export const studentSrc = (m: MediaFile) => lanUrl(m.url);
  */
 export function useMediaSync(ids: () => string[], active: boolean, extra: () => Record<string, unknown> = () => ({})) {
   const el = useRef<HTMLVideoElement | null>(null);
-  const [, bump] = useState(0);
   const push = () => {
     const v = el.current;
     if (!v || !active) return;
@@ -46,12 +45,8 @@ export function useMediaSync(ids: () => string[], active: boolean, extra: () => 
     };
   });
   return {
-    ref: (v: HTMLVideoElement | null) => {
-      if (v !== el.current) {
-        el.current = v;
-        bump((n) => n + 1);
-      }
-    },
+    // no re-render here: the player passes a fresh ref callback every render (null, then el), and the effect above runs after each commit anyway
+    ref: (v: HTMLVideoElement | null) => { el.current = v; },
     el,
     push,
   };

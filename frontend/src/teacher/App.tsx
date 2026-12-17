@@ -5,7 +5,7 @@ import { Prompts, toast, Toasts } from "../shared/ui";
 import { Cfg, License, openDialog, roomName, S, saveCfg, set, st, UNLIMITED, UPDATE_URL } from "./state";
 import { lang, onLangChange, setLang, useLang } from "../shared/i18n";
 import { newer } from "./logic/semver.ts";
-import { startHub } from "./hub";
+import { startHub, syncStudents } from "./hub";
 import { Toolbar } from "./Toolbar";
 import { Stage } from "./Stage";
 import { RightPanel } from "./RightPanel";
@@ -58,6 +58,7 @@ function Login() {
       const r = await invoke<{ perms: any; ip: string; channel: number; defaultRoom: string }>("login", f);
       const cfg = await invoke<Cfg>("cfg_get");
       set({ cfg, session: { user: f.user, ...r } });
+      syncStudents();
       document.title = t("app.title", { course: f.course || t("app.class"), channel: r.channel });
     } catch (e) {
       setErr(String(e));

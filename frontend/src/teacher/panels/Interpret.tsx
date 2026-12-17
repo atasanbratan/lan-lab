@@ -60,10 +60,10 @@ export function InterpretPanel() {
             apply(translator, e.target.checked, comment);
           }
         }} /><Volume2 size={14} />{t("ip.teacherSpeech")}</label>
-        <div className="row">
+        <div className="row wrap">
           {live
-            ? <button className="btn danger grow" onClick={stop}><Square size={14} />{t("ip.stop")}</button>
-            : <button className="btn grow" onClick={begin}><Play size={14} />{t("ip.begin")}</button>}
+            ? <button className="btn danger grow" onClick={stop} style={{ flex: "1 1 auto" }}><Square size={14} />{t("ip.stop")}</button>
+            : <button className="btn grow" onClick={begin} style={{ flex: "1 1 auto" }}><Play size={14} />{t("ip.begin")}</button>}
           <button className={"btn" + (comment ? " on" : " ghost")} disabled={!live} onClick={() => {
             const c = !comment;
             setComment(c);

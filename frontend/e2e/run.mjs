@@ -275,7 +275,8 @@ async function changes(before) {
 async function settle(before) {
   await sleep(300);
   let ch = await changes(before);
-  for (let t = 300; !ch && t < 1500; t += 150) await sleep(150), (ch = await changes(before));
+  for (let t = 300; !ch && t < 4000; t += 150) // fake camera start can take >1.5 s on CI runners
+    await sleep(150), (ch = await changes(before));
   return ch;
 }
 
@@ -1020,6 +1021,48 @@ async function main() {
       const en = await labels();
       item("switching back to English restores English labels", !cyr(en) && /Broadcast/i.test(en), en, await shot("16 back to en"));
       await closeAll();
+    });
+
+    // the file picker (plugin dialog) returns a clip; share is already mocked
+    const pickClip = `(() => { const i = window.__TAURI_INTERNALS__, inv = i.invoke; i.invoke = (cmd, args, o) => cmd === "plugin:dialog|open" ? (window.__calls.push({ cmd, args }), Promise.resolve("C:/Users/t/Videos/clip.mp4")) : inv(cmd, args, o); })()`;
+    const openFile = `document.querySelector('.player button[title="Open file"]')`;
+
+    await runCase("17 role playing: loading a media file keeps the panel alive", async () => {
+      await teacher();
+      await evaluate(pickClip);
+      await click(tool("Role playing"));
+      await waitFor(openFile, "role playing panel");
+      const e0 = errors.length;
+      await click(openFile);
+      await waitFor(`document.querySelector(".player video") || document.querySelector("[role=alert]")`, "video or crash panel");
+      await sleep(500);
+      item("panel renders the loaded clip (no render loop / crash panel)", (await evaluate(`${alive} && !!document.querySelector(".player video")`)) && errors.length === e0,
+        errors.slice(e0).join(" || "), await shot("17 role playing with clip"));
+    });
+
+    await runCase("18 role playing: ending the role play clears the actors' banner", async () => {
+      await teacher(); // s03 selected → the actor
+      await evaluate(pickClip);
+      await click(tool("Role playing"));
+      await waitFor(openFile, "role playing panel");
+      await click(openFile);
+      await waitFor(`document.querySelector(".player video")`, "clip loaded");
+      const cleared = (c0) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && c.args.msg?.t === "status" && c.args.msg.banner === "" && c.args.ids.includes("s03")).length`);
+      const startActing = async () => {
+        await click(btn("Start role play"));
+        await waitFor(btn("Stop role play"), "acting");
+        return evaluate(`window.__calls.length`);
+      };
+      await click(btn("Play to students"));
+      await waitFor(btn("Start role play"), "playing");
+      let c0 = await startActing();
+      await click(btn("Stop role play"));
+      await waitFor(btn("Start role play"), "acting stopped");
+      item('"Stop role play" sends an empty status banner to the actors', (await cleared(c0)) === 1, `${await cleared(c0)} clearing send(s)`);
+      c0 = await startActing();
+      await click(`[...document.querySelectorAll("button.btn.danger")].find((b) => b.textContent.trim() === "Stop")`); // the panel's Stop: an earlier "Stop" button exists on the page
+      await waitFor(btn("Play to students"), "stopped");
+      item('"Stop" while acting sends an empty status banner to the actors', (await cleared(c0)) === 1, `${await cleared(c0)} clearing send(s)`);
     });
   } finally {
     await cleanup(browserWs);

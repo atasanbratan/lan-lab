@@ -1,5 +1,6 @@
-//! Release signing: `sign_release <file>...` writes `<file>.sig` (hex Ed25519 over SHA-256 of the file)
-//! with the vendor secret key from env `LANLAB_VENDOR_KEY`. Used by .github/workflows/release.yml.
+//! Release signing: `sign_release --version <x.y.z> <file>...` writes `<file>.sig` (hex Ed25519 over
+//! SHA-256 of the file || version) with the vendor secret key from env `LANLAB_VENDOR_KEY`.
+//! The version must be exactly the `version` of `latest.json` (students verify against it). Used by .github/workflows/release.yml.
 //! `sign_release --export-secret <vendor.key>` prints the secret key hex (passphrase read from stdin), for that secret.
 
 use anyhow::{bail, Context, Result};
@@ -24,12 +25,12 @@ fn main() -> Result<()> {
     if !public.eq_ignore_ascii_case(license::vendor_public_key()) {
         bail!("LANLAB_VENDOR_KEY does not match keys/vendor.pub (its public key is {public})");
     }
-    let files = args;
-    if files.is_empty() {
-        bail!("usage: sign_release <file>...");
+    let [flag, version, files @ ..] = args.as_slice() else { bail!("usage: sign_release --version <x.y.z> <file>...") };
+    if flag != "--version" || version.trim().is_empty() || files.is_empty() {
+        bail!("usage: sign_release --version <x.y.z> <file>...");
     }
     for f in files {
-        let sig = license::sign_file(&std::fs::read(&f).with_context(|| format!("reading {f}"))?, key)?;
+        let sig = license::sign_file(&std::fs::read(f).with_context(|| format!("reading {f}"))?, version, key)?;
         std::fs::write(format!("{f}.sig"), sig)?;
         println!("signed {f}");
     }

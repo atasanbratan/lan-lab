@@ -33,6 +33,8 @@ type Shares = Arc<Mutex<HashMap<String, PathBuf>>>;
 struct Conn {
     tx: Out,
     gen: u64,
+    /// last `join`/`info` payload, replayed by `students` when the UI reloads
+    info: Value,
 }
 
 #[derive(Clone)]
@@ -65,6 +67,8 @@ struct Upload {
 struct Engines {
     audio: Audio,
     vtx: Arc<VideoTx>,
+    /// Authenticates class audio/video; sent to each student as `media_key`.
+    media: net::MediaKey,
 }
 
 struct St {
@@ -96,7 +100,7 @@ impl St {
         if let Some(d) = self.cfg_path.parent() {
             std::fs::create_dir_all(d).map_err(er)?;
         }
-        std::fs::write(&self.cfg_path, serde_json::to_vec_pretty(&*c).map_err(er)?).map_err(er)
+        sys::write_atomic(&self.cfg_path, &serde_json::to_vec_pretty(&*c).map_err(er)?).map_err(er)
     }
     fn engines(&self) -> Res<&Engines> {
         self.engines.get().ok_or_else(|| "not logged in".into())
@@ -282,11 +286,15 @@ async fn login(app: AppHandle, user: String, password: String, course: String, t
         let mut c = st.cfg.lock().unwrap();
         let salt = c["salt"].as_str().unwrap_or("").to_string();
         let acc = c["accounts"]
-            .as_array()
-            .and_then(|a| a.iter().find(|a| a["name"] == user.as_str() && a["disabled"] != true))
-            .filter(|a| a["hash"].as_str() == Some(&auth::hash_password(&salt, &password)))
-            .cloned()
+            .as_array_mut()
+            .and_then(|a| a.iter_mut().find(|a| a["name"] == user.as_str() && a["disabled"] != true))
+            .filter(|a| auth::verify_password(&salt, &password, a["hash"].as_str().unwrap_or("")))
             .ok_or_else(|| tr("rs.wrongLogin", &[]))?;
+        // old single-SHA-256 hash: upgrade now that we know the password (saved below)
+        if !auth::hash_is_current(acc["hash"].as_str().unwrap_or("")) {
+            acc["hash"] = json!(auth::hash_password(&salt, &password));
+        }
+        let acc = acc.clone();
         c["course"] = json!(course);
         c["teacher"] = json!(teacher);
         let last = c["channel"].as_u64().and_then(|n| u8::try_from(n).ok()).filter(|&n| n > 0);
@@ -309,9 +317,10 @@ async fn login(app: AppHandle, user: String, password: String, course: String, t
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", CONTROL_PORT))
             .await
             .map_err(|e| tr("rs.portBusy", &[("port", &CONTROL_PORT.to_string()), ("error", &e.to_string())]))?;
-        let audio = Audio::new(channel, ip).map_err(er)?;
-        let vtx = Arc::new(VideoTx::new(channel, ip).map_err(er)?);
-        st.engines.set(Engines { audio, vtx }).ok();
+        let media = net::MediaKey::random();
+        let audio = Audio::new(channel, ip, media.clone()).map_err(er)?;
+        let vtx = Arc::new(VideoTx::new(channel, ip, media.clone()).map_err(er)?);
+        st.engines.set(Engines { audio, vtx, media }).ok();
         net::spawn_beacon(st.beacon.clone(), Default::default());
         let a = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -371,13 +380,16 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
     let (tx, mut rx) = mpsc::channel::<(Value, net::Bin)>(512);
     let gen = CONN_GEN.fetch_add(1, Ordering::Relaxed);
     let st = app.state::<St>();
+    let mut info = hello.clone();
+    info["ip"] = json!(peer.ip().to_string());
+    info.as_object_mut().map(|o| o.remove("nonce"));
     let max = st.max_students.load(Ordering::Relaxed) as usize;
     let refused = {
         let mut c = st.conns.lock().unwrap();
         // a reconnect replaces its own slot; only a newcomer beyond the limit is refused
         let full = !c.contains_key(&id) && c.len() >= max;
         if !full {
-            c.insert(id.clone(), Conn { tx: tx.clone(), gen });
+            c.insert(id.clone(), Conn { tx: tx.clone(), gen, info: info.clone() });
         }
         full
     };
@@ -393,6 +405,12 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
     if !admin.is_empty() {
         tx.try_send((json!({"t": "set_admin", "password": admin}), Arc::default())).ok();
     }
+    // class audio/video key; resent on `info` because the agent may connect to its service later
+    let media_key = st.engines.get().map(|e| json!({"t": "media_key", "key": e.media.hex()}));
+    if let Some(m) = &media_key {
+        tx.try_send((m.clone(), Arc::default())).ok();
+    }
+    let key_tx = tx.clone();
     let writer = tauri::async_runtime::spawn(async move {
         while let Some((m, b)) = rx.recv().await {
             if w.write_frame(&m, &b).await.is_err() {
@@ -406,9 +424,6 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
-    let mut info = hello.clone();
-    info["ip"] = json!(peer.ip().to_string());
-    info.as_object_mut().map(|o| o.remove("nonce"));
     app.emit("student", json!({"ev": "join", "id": id, "info": info})).ok();
     logln!("student {peer} joined ({})", info["os"].as_str().unwrap_or("?"));
 
@@ -421,7 +436,15 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
                 o.remove("mid");
             });
             info["ip"] = json!(peer.ip().to_string());
+            if let Some(c) = st.conns.lock().unwrap().get_mut(&id).filter(|c| c.gen == gen) {
+                if let (Some(all), Some(new)) = (c.info.as_object_mut(), info.as_object()) {
+                    all.extend(new.clone());
+                }
+            }
             app.emit("student", json!({"ev": "info", "id": id, "info": info})).ok();
+            if let Some(m) = &media_key {
+                key_tx.try_send((m.clone(), Arc::default())).ok();
+            }
         } else {
             on_student_msg(&app, &id, f);
         }
@@ -579,18 +602,31 @@ fn receive_upload(app: &AppHandle, id: &str, f: &net::Frame) -> anyhow::Result<(
 
 // ---------------- sending ----------------
 
+/// Students connected now, as `[{id, info}]`: a reloaded UI missed their `join` events.
 #[tauri::command]
-fn send(st: State<St>, ids: Vec<String>, msg: Value) -> Res<usize> {
+fn students(st: State<St>) -> Vec<Value> {
+    st.conns.lock().unwrap().iter().map(|(id, c)| json!({"id": id, "info": c.info})).collect()
+}
+
+/// `{reached, skipped, warning?}`: a student whose queue is full (or just disconnected) is skipped, not waited for.
+#[tauri::command]
+fn send(st: State<St>, ids: Vec<String>, msg: Value) -> Res<Value> {
     if !msg["t"].is_string() {
         return Err("message without type".into());
     }
     let empty: net::Bin = Arc::default();
     let t = st.targets(&ids);
-    for tx in &t {
-        tx.try_send((msg.clone(), empty.clone())).ok();
+    let reached = t.iter().filter(|tx| tx.try_send((msg.clone(), empty.clone())).is_ok()).count();
+    let skipped = t.len() - reached;
+    if skipped > 0 {
+        logln!("{} not delivered to {skipped} of {} students (queue full)", msg["t"], t.len());
+        return Ok(json!({"reached": reached, "skipped": skipped, "warning": tr("rs.sendSkipped", &[("n", &skipped.to_string())])}));
     }
-    Ok(t.len())
+    Ok(json!({"reached": reached, "skipped": 0}))
 }
+
+/// File chunks leave this many queue slots free for control messages (`send` never waits).
+const XFER_HEADROOM: usize = 32;
 
 fn walk(p: &Path, rel: String, out: &mut Vec<(PathBuf, String, u64)>) {
     if p.is_dir() {
@@ -629,6 +665,9 @@ fn send_files(app: AppHandle, st: State<St>, ids: Vec<String>, paths: Vec<String
                 let msg = json!({"t": "file", "tid": t, "rel": rel, "size": size, "off": off, "last": last, "dest": dest, "open": open});
                 let bin: net::Bin = Arc::new(buf);
                 for tx in &txs {
+                    while tx.capacity() < XFER_HEADROOM && !tx.is_closed() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
                     tx.send((msg.clone(), bin.clone())).await.ok();
                 }
                 off += n as u64;
@@ -774,7 +813,7 @@ fn license_load(app: AppHandle, st: State<St>, path: String) -> Res<Value> {
         return Err(tr("rs.wrongMachine", &[("lic", &lic.machine), ("machine", &machine)]));
     }
     std::fs::create_dir_all(cfg_dir()).map_err(er)?;
-    std::fs::write(cfg_dir().join("license.lic"), text).map_err(er)?;
+    sys::write_atomic(&cfg_dir().join("license.lic"), text.as_bytes()).map_err(er)?;
     let v = st.refresh_license();
     app.emit("license", &v).ok();
     Ok(v)
@@ -807,6 +846,7 @@ async fn update_check(url: String) -> Res<Value> {
 async fn update_download(url: String) -> Res<Value> {
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Value> {
         let latest = fetch_json(&url)?;
+        let ver = latest["version"].as_str().unwrap_or("");
         let dir = docs_dir("Updates");
         std::fs::create_dir_all(&dir)?;
         for key in ["student-windows", "student-linux"] {
@@ -815,7 +855,7 @@ async fn update_download(url: String) -> Res<Value> {
             let (path, sig) = (dir.join(&name), dir.join(format!("{name}.sig")));
             sys::download(u, &path, |_, _| {})?;
             sys::download(&format!("{u}.sig"), &sig, |_, _| {})?;
-            if !license::verify_file(&std::fs::read(&path)?, std::fs::read_to_string(&sig)?.trim(), license::vendor_public_key()) {
+            if !license::verify_file(&std::fs::read(&path)?, ver, std::fs::read_to_string(&sig)?.trim(), license::vendor_public_key()) {
                 std::fs::remove_file(&path).ok();
                 std::fs::remove_file(&sig).ok();
                 anyhow::bail!("{name}: bad signature, not saved");
@@ -1066,7 +1106,7 @@ fn main() {
     let cfg_path = cfg_dir().join("teacher.json");
     diag::init_log(&cfg_dir().join("teacher.log"), 5 << 20);
     logln!("LanLab Teacher {} starting", labcore::VERSION);
-    let mut cfg: Value = std::fs::read(&cfg_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(default_cfg);
+    let mut cfg: Value = sys::load_json(&cfg_path).unwrap_or_else(default_cfg);
     // stage-1 migration: short pre-encryption keys are replaced (students pair again)
     if cfg["key"].as_str().map_or(true, |k| k.len() < 64) {
         cfg["key"] = json!(auth::new_classroom_key());
@@ -1135,7 +1175,7 @@ fn main() {
             set_lang, cfg_get, cfg_set, accounts_set, login, send, send_files, audio_routes, audio_devices, audio_input, audio_gain,
             audio_level, rec_start, rec_stop, cast_start, cast_stop, push_frame, share, local_ip, wol, read_text,
             write_text, write_blob, list_dir, open_path, reveal_path, default_dir, set_upload_dir, screenshot, monitors, open_window,
-            pairing_open, pairing_close, nettest, diag_export, license_get, license_load, update_check, update_download,
+            pairing_open, pairing_close, students, nettest, diag_export, license_get, license_load, update_check, update_download,
             update_local
         ])
         .run(tauri::generate_context!())
