@@ -288,12 +288,12 @@ function Accounts() {
         <thead><tr><th>{t("st.user")}</th><th>{t("acc.desc")}</th><th>{t("acc.admin")}</th><th>{t("acc.disabled")}</th><th /></tr></thead>
         <tbody>{list.map((a, i) => (
           <tr key={i}>
-            <td><input className="input" value={a.name} onChange={(e) => up(i, { name: e.target.value })} /></td>
-            <td><input className="input" value={a.desc} onChange={(e) => up(i, { desc: e.target.value })} /></td>
+            <td><input className="input" style={{ width: "100%" }} value={a.name} onChange={(e) => up(i, { name: e.target.value })} /></td>
+            <td><input className="input" style={{ width: "100%" }} value={a.desc} onChange={(e) => up(i, { desc: e.target.value })} /></td>
             <td><input type="checkbox" checked={a.perms === "*"} onChange={(e) => up(i, { perms: e.target.checked ? "*" : TOOLS.map((t) => t.id) })} /></td>
             <td><input type="checkbox" checked={a.disabled} onChange={(e) => up(i, { disabled: e.target.checked })} /></td>
-            <td className="row"><button className="btn sm ghost" onClick={async () => { const p = await prompt(t("acc.setPw"), { label: t("acc.newPwFor", { name: a.name }), password: true }); if (p != null) up(i, { password: p }); }}>{a.password != null ? t("acc.pwSet") : t("app.password")}</button>
-              <button className="btn sm ghost" onClick={() => setList(list.filter((_, j) => j !== i))}><Trash size={12} /></button></td>
+            <td><div className="row"><button className="btn sm ghost" onClick={async () => { const p = await prompt(t("acc.setPw"), { label: t("acc.newPwFor", { name: a.name }), password: true }); if (p != null) up(i, { password: p }); }}>{a.password != null ? t("acc.pwSet") : t("app.password")}</button>
+              <button className="btn sm ghost" onClick={() => setList(list.filter((_, j) => j !== i))}><Trash size={12} /></button></div></td>
           </tr>
         ))}</tbody>
       </table>
