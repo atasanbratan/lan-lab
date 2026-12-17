@@ -2,15 +2,16 @@
 
 export type QType = "choice" | "wrong" | "picture" | "fill" | "match" | "essay" | "subjective" | "oral";
 
-export const QTYPES: { id: QType; label: string; objective: boolean }[] = [
-  { id: "choice", label: "Choice", objective: true },
-  { id: "fill", label: "Fill in", objective: true },
-  { id: "essay", label: "Essay", objective: false },
-  { id: "oral", label: "Oral", objective: false },
-  { id: "subjective", label: "Subjective question", objective: false },
-  { id: "wrong", label: "Choose the wrong one", objective: true },
-  { id: "picture", label: "Picture multiple choice", objective: true },
-  { id: "match", label: "Connection line", objective: true },
+/** Question types; names shown in the UI are the `qt.<id>` dictionary keys. */
+export const QTYPES: { id: QType; objective: boolean }[] = [
+  { id: "choice", objective: true },
+  { id: "fill", objective: true },
+  { id: "essay", objective: false },
+  { id: "oral", objective: false },
+  { id: "subjective", objective: false },
+  { id: "wrong", objective: true },
+  { id: "picture", objective: true },
+  { id: "match", objective: true },
 ];
 
 export interface Question {

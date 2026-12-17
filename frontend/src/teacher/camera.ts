@@ -2,6 +2,7 @@
 import { invoke } from "../shared/tauri";
 import { toastErr } from "../shared/ui";
 import { G, send, set, setVoice, st, stopCast, targets } from "./state";
+import { t } from "../shared/i18n";
 
 let stream: MediaStream | null = null;
 let timer: number | undefined;
@@ -28,11 +29,11 @@ export async function startCamera() {
     }, 100);
     const ids = targets();
     await send(ids, { t: "video", groups: [G.CLASS] });
-    await send(ids, { t: "view", v: "screen", g: G.CLASS, full: false, title: "Teacher's camera" });
+    await send(ids, { t: "view", v: "screen", g: G.CLASS, full: false, title: t("cam.title") });
     set({ cast: "camera" });
     if (st().cfg!.settings.camWithVoice !== false) setVoice({ kind: "broadcast" });
   } catch (e) {
-    toastErr("Camera: " + e);
+    toastErr(t("cam.err", { error: String(e) }));
     halt();
   }
 }

@@ -1,0 +1,12 @@
+# Hard-coded strings the i18n scan (i18n.scan.test.ts) may ignore. Format: <path under src or *> :: <exact text>
+# Keep this short: product names, sample data, developer-only text.
+# product names (brand, not translated)
+teacher/App.tsx :: LanLab Teacher
+teacher/dialogs/index.tsx :: LanLab Teacher
+licensegen/main.tsx :: LanLab License Manager
+# technical tokens / input-format examples
+teacher/dialogs/config.tsx :: CD-ROM
+editor/main.tsx :: colour|color
+licensegen/main.tsx :: XXXX-XXXX-XXXX-XXXX
+# exercise button label (same in every language)
+student/overlays.tsx :: BUZZ!

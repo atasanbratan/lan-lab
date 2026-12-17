@@ -28,7 +28,7 @@ You can also open these from the **LanLab icon** in the taskbar (bottom right, n
 - **The teacher's screen, a video or another student's screen appears.** Just watch. Your keyboard and mouse may
   be locked for a while.
 - **"Eyes on the teacher, please."** Your screen is locked. Look at your teacher.
-- **Roll call / Sign in.** Type your name and student ID, then click **Sign in**.
+- **Roll call / Sign in.** Type your name and student ID, then click **I'm here** (roll call) or **Sign in**.
 - **Exercise or Buzzer.** Answer the question. With the buzzer, press **BUZZ!** first if you know the answer.
 - **Practice (Repeat, Sound practice, Voice compare).** Listen, then click **Record my voice** and
   **Play my recording**. **A-B repeat** plays one part again and again.

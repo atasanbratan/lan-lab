@@ -2,11 +2,12 @@
 import { createStore } from "../shared/store";
 import { invoke, listen } from "../shared/tauri";
 import { toast } from "../shared/ui";
+import { t } from "../shared/i18n";
 
 export type Msg = { t?: string; [k: string]: any };
 export type Teacher = { name: string; course: string; ip: string; http: number; ch?: number } | null;
 /** State of the LanLab service (lanlab-studentd). */
-export type Svc = { paired: boolean; room: string; teacherName: string; connected: boolean; teacher: Teacher; name: string; host: string; allowCommands: boolean; version: string };
+export type Svc = { paired: boolean; room: string; teacherName: string; connected: boolean; teacher: Teacher; name: string; host: string; allowCommands: boolean; version: string; lang?: string };
 
 export const S = createStore({
   svc: null as Svc | null,
@@ -79,12 +80,12 @@ export function startStudent() {
     if (!payload) {
       // teacher gone: end activities; optionally lock (policy)
       set({ quiz: null, rollcall: null, leader: null, status: { banner: "", group: null, members: [] } });
-      if (st().policy.lockOnLoss && was) set({ view: { t: "view", v: "lock", text: "Connection to the teacher was lost." } });
+      if (st().policy.lockOnLoss && was) set({ view: { t: "view", v: "lock", text: t("ss.lost") } });
       else if (st().view.v !== "exam") set({ view: { v: "none" } });
-    } else if (st().view.v === "lock" && st().view.text === "Connection to the teacher was lost.") set({ view: { v: "none" } });
+    } else if (st().view.v === "lock" && st().view.text === t("ss.lost")) set({ view: { v: "none" } });
   });
   listen<Msg>("cmd", ({ payload: m }) => onCmd(m));
-  listen<{ path: string }>("file_received", ({ payload }) => toast("Received " + payload.path.split(/[\\/]/).pop()));
+  listen<{ path: string }>("file_received", ({ payload }) => toast(t("ss.received", { name: payload.path.split(/[\\/]/).pop()! })));
 }
 
 let viewSeq = 0;
@@ -103,7 +104,7 @@ function onCmd(m: Msg) {
       set((s) => ({ status: { ...s.status, ...("banner" in m ? { banner: m.banner } : {}), ...("group" in m ? { group: m.group, members: m.members ?? [] } : {}) } }));
       break;
     case "chat":
-      set((s) => ({ chat: [...s.chat, { me: false, from: m.from ?? "Teacher", text: m.text, ts: Date.now() }], chatOpen: true }));
+      set((s) => ({ chat: [...s.chat, { me: false, from: m.from ?? t("dl.teacher"), text: m.text, ts: Date.now() }], chatOpen: true }));
       break;
     case "notice":
       set({ notice: { text: m.text, secs: m.secs ?? 0, at: Date.now() } });
@@ -137,13 +138,13 @@ function onCmd(m: Msg) {
       set({ leader: m.on ? { group: m.group, name: m.name, perms: m.perms ?? [] } : null });
       break;
     case "study_add":
-      invoke("download", { path: pathOf(m.url), name: m.name }).then(() => toast(`Saved “${m.name}” to your study folder`), (e) => toast(String(e), true));
+      invoke("download", { path: pathOf(m.url), name: m.name }).then(() => toast(t("ss.studySaved", { name: m.name })), (e) => toast(String(e), true));
       break;
     case "exam_media": case "exam_stop": case "exam_suspend": case "exam_recollect": case "oral_stop":
       set({ examEvent: { ...m, at: Date.now() } });
       break;
     case "uninstall":
-      toast("This computer is being removed from the classroom.");
+      toast(t("ss.removing"));
       break;
   }
 }

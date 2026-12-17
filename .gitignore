@@ -7,3 +7,5 @@ frontend/dist
 crates/student/binaries/*
 !crates/student/binaries/.gitkeep
 .claude/
+# manual PDFs: `npm run docs`, attached to releases by CI
+docs/manual/pdf/

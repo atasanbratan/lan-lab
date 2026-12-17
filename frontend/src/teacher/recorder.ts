@@ -1,6 +1,7 @@
 // Tools → Screen recording: record the teacher's screen (and system audio if offered) to WebM.
 import { invoke } from "../shared/tauri";
 import { toast, toastErr } from "../shared/ui";
+import { t } from "../shared/i18n";
 
 let rec: MediaRecorder | null = null;
 
@@ -23,13 +24,13 @@ export async function toggleScreenRecording() {
       const path = `${dir}/screen-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`;
       const data = new Uint8Array(await new Blob(chunks).arrayBuffer());
       await invoke("write_blob", data, { headers: { path: encodeURIComponent(path) } }).catch(toastErr);
-      toast("Screen recording saved: " + path);
+      toast(t("rec.saved", { path }));
     };
     stream.getVideoTracks()[0].onended = () => rec?.state === "recording" && rec.stop();
     rec.start(1000);
-    toast("Screen recording started — choose Tools → Stop screen recording to finish");
+    toast(t("rec.started"));
   } catch (e) {
     rec = null;
-    toastErr("Screen recording: " + e);
+    toastErr(t("rec.err", { error: String(e) }));
   }
 }

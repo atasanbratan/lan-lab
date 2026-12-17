@@ -5,6 +5,8 @@ import { ArrowUpRight, Circle, Eraser, Highlighter, Image, Minus, Pen, Save, Sno
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "../shared/styles.css";
 import { invoke, labUrl, pickSave } from "../shared/tauri";
+import { useLang } from "../shared/i18n";
+import { t } from "../shared/i18n";
 
 type Tool = "pen" | "marker" | "line" | "arrow" | "rect" | "ellipse" | "text" | "eraser";
 type Shape = { tool: Tool; color: string; width: number; pts: [number, number][]; text?: string };
@@ -56,6 +58,7 @@ function draw(c: CanvasRenderingContext2D, s: Shape) {
 }
 
 function App() {
+  useLang();
   const cv = useRef<HTMLCanvasElement>(null);
   const [shapes, setShapes] = useState<Shape[]>([]);
   const [live, setLive] = useState<Shape | null>(null);
@@ -136,7 +139,7 @@ function App() {
     setTyping(null);
   };
 
-  const T = (t: Tool, icon: React.ReactNode, label: string) => <button title={label} className={tool === t ? "on" : ""} onClick={() => setTool(t)}>{icon}</button>;
+  const T = (x: Tool, icon: React.ReactNode, label: string) => <button title={label} className={tool === x ? "on" : ""} onClick={() => setTool(x)}>{icon}</button>;
   return (
     <div className="wb" style={{ background: bg === "white" ? "#fff" : bg === "shot" ? `#000 url(${labUrl(`shot?${shotAt}`)}) center/100% 100% no-repeat` : "rgba(0,0,0,0.004)" }}>
       <canvas ref={cv} onPointerDown={down} onPointerMove={move} onPointerUp={up} style={{ cursor: tool === "text" ? "text" : "crosshair" }} />
@@ -145,19 +148,19 @@ function App() {
           onChange={(e) => setTyping({ ...typing, text: e.target.value })} onBlur={commitText} onKeyDown={(e) => { if (e.key === "Enter") commitText(); if (e.key === "Escape") setTyping(null); }} />
       )}
       <div className="wb-bar" data-tauri-drag-region>
-        {T("pen", <Pen size={17} />, "Pen")}{T("marker", <Highlighter size={17} />, "Highlighter")}{T("line", <Minus size={17} />, "Line")}
-        {T("arrow", <ArrowUpRight size={17} />, "Arrow")}{T("rect", <Square size={17} />, "Rectangle")}{T("ellipse", <Circle size={17} />, "Ellipse")}
-        {T("text", <Type size={17} />, "Text")}{T("eraser", <Eraser size={17} />, "Eraser")}
+        {T("pen", <Pen size={17} />, t("wb.pen"))}{T("marker", <Highlighter size={17} />, t("wb.marker"))}{T("line", <Minus size={17} />, t("wb.line"))}
+        {T("arrow", <ArrowUpRight size={17} />, t("wb.arrow"))}{T("rect", <Square size={17} />, t("wb.rect"))}{T("ellipse", <Circle size={17} />, t("wb.ellipse"))}
+        {T("text", <Type size={17} />, t("wb.text"))}{T("eraser", <Eraser size={17} />, t("wb.eraser"))}
         <span className="sep" />
         {COLORS.map((c) => <button key={c} title={c} className={"dot" + (color === c ? " on" : "")} style={{ background: c }} onClick={() => setColor(c)} />)}
-        <input type="range" min={1} max={12} value={width} onChange={(e) => setWidth(+e.target.value)} title="Width" />
+        <input type="range" min={1} max={12} value={width} onChange={(e) => setWidth(+e.target.value)} title={t("wb.width")} />
         <span className="sep" />
-        <button title="Freeze screen (draw on a screenshot)" className={bg === "shot" ? "on" : ""} onClick={freeze}><Snowflake size={17} /></button>
-        <button title="Whiteboard" className={bg === "white" ? "on" : ""} onClick={() => setBg(bg === "white" ? "none" : "white")}><Image size={17} /></button>
-        <button title="Undo (Ctrl+Z)" onClick={() => setShapes((s) => s.slice(0, -1))}><Undo2 size={17} /></button>
-        <button title="Clear" onClick={() => setShapes([])}><Trash size={17} /></button>
-        <button title="Save picture" onClick={save}><Save size={17} /></button>
-        <button title="Close (Esc)" onClick={() => getCurrentWindow().close()}><X size={17} /></button>
+        <button title={t("wb.freeze")} className={bg === "shot" ? "on" : ""} onClick={freeze}><Snowflake size={17} /></button>
+        <button title={t("wb.board")} className={bg === "white" ? "on" : ""} onClick={() => setBg(bg === "white" ? "none" : "white")}><Image size={17} /></button>
+        <button title={t("wb.undo")} onClick={() => setShapes((s) => s.slice(0, -1))}><Undo2 size={17} /></button>
+        <button title={t("dl.clear")} onClick={() => setShapes([])}><Trash size={17} /></button>
+        <button title={t("wb.save")} onClick={save}><Save size={17} /></button>
+        <button title={t("wb.close")} onClick={() => getCurrentWindow().close()}><X size={17} /></button>
       </div>
     </div>
   );

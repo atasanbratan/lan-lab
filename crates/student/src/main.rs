@@ -20,7 +20,11 @@ fn er<E: std::fmt::Display>(x: E) -> String {
     x.to_string()
 }
 
-const SVC_DOWN: &str = "LanLab service is not running";
+use labcore::i18n::t as tr;
+
+fn svc_down() -> String {
+    tr("err.svcDown", &[])
+}
 
 struct St {
     /// Frames to the service (teacher-bound ones are relayed by it).
@@ -46,9 +50,9 @@ impl St {
     /// Sender for teacher-bound frames; errors when no teacher is connected.
     fn to_teacher(&self) -> Res<mpsc::Sender<(Value, net::Bin)>> {
         if self.teacher.lock().unwrap().is_null() {
-            return Err("not connected to a teacher".into());
+            return Err(tr("err.noTeacher", &[]));
         }
-        Ok(self.out.lock().unwrap().clone().ok_or(SVC_DOWN)?)
+        self.out.lock().unwrap().clone().ok_or_else(svc_down)
     }
     fn send(&self, msg: Value, bin: Vec<u8>) -> Res<()> {
         self.to_teacher()?.try_send((msg, Arc::new(bin))).map_err(er)
@@ -177,7 +181,7 @@ fn on_state(app: &AppHandle, state: Value) {
             st.vtx.set_channel(ch as u8);
         }
         if let Some(t) = app.tray_by_id("tray") {
-            t.set_tooltip(Some(format!("LanLab Student - connected to {}", teacher["name"].as_str().unwrap_or("teacher")))).ok();
+            t.set_tooltip(Some(tip(&teacher))).ok();
         }
         if wayland() {
             st.send(json!({"t": "warn", "what": "wayland"}), vec![]).ok();
@@ -189,14 +193,14 @@ fn on_state(app: &AppHandle, state: Value) {
 /// Request/response with the service (`t` → `t_r`).
 async fn req(app: &AppHandle, msg: Value, secs: u64) -> Res<Value> {
     let st = app.state::<St>();
-    let tx = st.out.lock().unwrap().clone().ok_or(SVC_DOWN)?;
+    let tx = st.out.lock().unwrap().clone().ok_or_else(svc_down)?;
     let (otx, orx) = oneshot::channel();
     st.pending.lock().unwrap().entry(format!("{}_r", msg["t"].as_str().unwrap_or(""))).or_default().push(otx);
-    tx.send((msg, Arc::default())).await.map_err(|_| SVC_DOWN)?;
+    tx.send((msg, Arc::default())).await.map_err(|_| svc_down())?;
     tokio::time::timeout(Duration::from_secs(secs), orx)
         .await
-        .map_err(|_| "the LanLab service did not answer".to_string())?
-        .map_err(|_| SVC_DOWN.into())
+        .map_err(|_| tr("err.svcSilent", &[]))?
+        .map_err(|_| svc_down())
 }
 
 /// `{ok, error?}` replies.
@@ -204,7 +208,7 @@ fn ok(r: Value) -> Res<()> {
     if r["ok"] == true {
         Ok(())
     } else {
-        Err(r["error"].as_str().unwrap_or("failed").to_string())
+        Err(r["error"].as_str().map(String::from).unwrap_or_else(|| tr("err.failed", &[])))
     }
 }
 
@@ -218,7 +222,7 @@ fn cleanup(app: &AppHandle) {
     }
     sys::lock_input(false, false).ok();
     if let Some(t) = app.tray_by_id("tray") {
-        t.set_tooltip(Some("LanLab Student - not connected")).ok();
+        t.set_tooltip(Some(tip(&Value::Null))).ok();
     }
 }
 
@@ -528,10 +532,42 @@ fn window_mode(app: AppHandle, mode: String) -> Res<()> {
     Ok(())
 }
 
+fn tip(teacher: &Value) -> String {
+    match teacher["name"].as_str() {
+        Some(n) => tr("tray.connected", &[("name", n)]),
+        None if teacher.is_null() => tr("tray.notConnected", &[]),
+        None => tr("tray.connected", &[("name", &tr("dl.teacher", &[]))]),
+    }
+}
+
+/// Tray menu in the current UI language (ids are what the `tray` event carries to the UI).
+fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let items = ["show", "message", "help", "submit", "classroom", "settings", "about", "diag", "quit"];
+    let menu = Menu::new(app)?;
+    for (i, id) in items.iter().enumerate() {
+        if i == 4 || *id == "quit" {
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        }
+        menu.append(&MenuItem::with_id(app, *id, tr(&format!("tray.{id}"), &[]), true, None::<&str>)?)?;
+    }
+    Ok(menu)
+}
+
+/// The UI picked a language (saved setting or the OS one): Rust-side text and the tray follow it.
+#[tauri::command]
+fn set_lang(app: AppHandle, lang: String) -> Res<()> {
+    labcore::i18n::set_lang(&lang);
+    if let Some(t) = app.tray_by_id("tray") {
+        t.set_menu(Some(tray_menu(&app).map_err(er)?)).map_err(er)?;
+        t.set_tooltip(Some(tip(&app.state::<St>().teacher.lock().unwrap()))).ok();
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn quit(app: AppHandle, admin: String) -> Res<()> {
     if !check_admin(app.clone(), admin).await? {
-        return Err("Wrong administrator password".into());
+        return Err(tr("err.wrongAdmin", &[]));
     }
     app.exit(0);
     Ok(())
@@ -597,28 +633,10 @@ fn main() {
                     w.hide().ok();
                 }
             }
-            let items = [
-                ("show", "Show panel"),
-                ("message", "Message teacher"),
-                ("help", "Request support"),
-                ("submit", "Submit file"),
-                ("classroom", "Change classroom..."),
-                ("settings", "Settings..."),
-                ("about", "About"),
-                ("diag", "Export diagnostics..."),
-                ("quit", "Exit..."),
-            ];
-            let menu = Menu::new(app)?;
-            for (i, (id, label)) in items.iter().enumerate() {
-                if i == 4 || *id == "quit" {
-                    menu.append(&PredefinedMenuItem::separator(app)?)?;
-                }
-                menu.append(&MenuItem::with_id(app, *id, *label, true, None::<&str>)?)?;
-            }
             TrayIconBuilder::with_id("tray")
                 .icon(app.default_window_icon().cloned().expect("icon"))
-                .tooltip("LanLab Student - not connected")
-                .menu(&menu)
+                .tooltip(tip(&Value::Null))
+                .menu(&tray_menu(app.handle())?)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| {
                     if let Some(w) = app.get_webview_window("main") {
@@ -647,7 +665,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            svc_state, svc_rooms, svc_pair, svc_unpair, svc_cfg_set, check_admin, is_wayland, teacher, emit, upload, rec_start, rec_stop, rec_level, download, list_study,
+            set_lang, svc_state, svc_rooms, svc_pair, svc_unpair, svc_cfg_set, check_admin, is_wayland, teacher, emit, upload, rec_start, rec_stop, rec_level, download, list_study,
             clear_study, open_path, window_mode, quit, diag_export
         ])
         .run(tauri::generate_context!())

@@ -2,18 +2,30 @@ import { useEffect, useState } from "react";
 import { Headphones, LogIn, MonitorSmartphone } from "lucide-react";
 import { invoke } from "../shared/tauri";
 import { Prompts, toast, Toasts } from "../shared/ui";
-import { Cfg, License, openDialog, roomName, S, set, st, UNLIMITED, UPDATE_URL } from "./state";
+import { Cfg, License, openDialog, roomName, S, saveCfg, set, st, UNLIMITED, UPDATE_URL } from "./state";
+import { lang, onLangChange, setLang, useLang } from "../shared/i18n";
 import { newer } from "./logic/semver.ts";
 import { startHub } from "./hub";
 import { Toolbar } from "./Toolbar";
 import { Stage } from "./Stage";
 import { RightPanel } from "./RightPanel";
 import { Dialogs } from "./dialogs";
+import { t } from "../shared/i18n";
 
 export function App() {
   const session = S.use((s) => s.session);
+  useLang();
   useEffect(() => {
-    invoke<Cfg>("cfg_get").then((cfg) => set({ cfg }));
+    invoke<Cfg>("cfg_get").then((cfg) => {
+      set({ cfg });
+      if (cfg.settings?.lang) setLang(cfg.settings.lang);
+      invoke("set_lang", { lang: lang() }).catch(() => {});
+    });
+    // the choice lives in the teacher config; the Rust side translates its own messages
+    return onLangChange((l) => {
+      if (st().cfg) saveCfg({ settings: { ...st().cfg!.settings, lang: l } });
+      invoke("set_lang", { lang: l }).catch(() => {});
+    });
   }, []);
   return (
     <>
@@ -46,7 +58,7 @@ function Login() {
       const r = await invoke<{ perms: any; ip: string; channel: number; defaultRoom: string }>("login", f);
       const cfg = await invoke<Cfg>("cfg_get");
       set({ cfg, session: { user: f.user, ...r } });
-      document.title = `LanLab Teacher — ${f.course || "Class"} (channel ${r.channel})`;
+      document.title = t("app.title", { course: f.course || t("app.class"), channel: r.channel });
     } catch (e) {
       setErr(String(e));
     }
@@ -57,16 +69,16 @@ function Login() {
     <div className="login">
       <form className="box" onSubmit={(e) => (e.preventDefault(), go())}>
         <h1><Headphones color="#2563eb" /> LanLab Teacher</h1>
-        <div className="sub">Digital language lab — sign in to start the class</div>
+        <div className="sub">{t("app.sub")}</div>
         <div className="row">
-          <label className="field grow">User name<input className="input" value={f.user} onChange={up("user")} autoFocus /></label>
-          <label className="field grow">Password<input className="input" type="password" value={f.password} onChange={up("password")} /></label>
+          <label className="field grow">{t("app.user")}<input className="input" value={f.user} onChange={up("user")} autoFocus /></label>
+          <label className="field grow">{t("app.password")}<input className="input" type="password" value={f.password} onChange={up("password")} /></label>
         </div>
-        <label className="field">Teacher name<input className="input" value={f.teacher} onChange={up("teacher")} /></label>
-        <label className="field">Course<input className="input" value={f.course} onChange={up("course")} placeholder="e.g. English B1" /></label>
+        <label className="field">{t("app.teacher")}<input className="input" value={f.teacher} onChange={up("teacher")} /></label>
+        <label className="field">{t("app.course")}<input className="input" value={f.course} onChange={up("course")} placeholder={t("app.coursePh")} /></label>
         {err && <div style={{ color: "var(--bad)" }}>{err}</div>}
-        <button className="btn" style={{ height: 38 }} disabled={busy}><LogIn size={16} /> {busy ? "Looking for a free channel…" : "Sign in"}</button>
-        <div className="muted small">Default account: <span className="kbd">admin</span> with an empty password. Connect student PCs once with “Add computers” in the status bar.</div>
+        <button className="btn" style={{ height: 38 }} disabled={busy}><LogIn size={16} /> {busy ? t("app.busy") : t("app.signIn")}</button>
+        <div className="muted small">{t("app.defaultAcc1")} <span className="kbd">admin</span> {t("app.defaultAcc2")}</div>
       </form>
     </div>
   );
@@ -78,15 +90,15 @@ function Shell() {
     invoke<License>("license_get").then((license) => set({ license }), () => {});
     // quiet update check: offline / no answer is fine
     invoke<{ version: string; current: string }>("update_check", { url: st().cfg?.settings.updateUrl || UPDATE_URL })
-      .then((r) => r && newer(r.version, r.current) && toast(`LanLab ${r.version} is available — Settings → Updates`), () => {});
+      .then((r) => r && newer(r.version, r.current) && toast(t("app.updateAvail", { v: r.version })), () => {});
   }, []);
   return (
     <div className="app">
       {limitHit > 0 && (
         <div className="lic-banner" role="alert">
-          Student limit reached: your license allows {limitHit} students, more computers were refused.
-          <button className="btn sm" onClick={() => openDialog("about")}>License…</button>
-          <button className="btn sm ghost" onClick={() => set({ limitHit: 0 })}>Dismiss</button>
+          {t("app.limitHit", { n: limitHit })}
+          <button className="btn sm" onClick={() => openDialog("about")}>{t("app.licenseBtn")}</button>
+          <button className="btn sm ghost" onClick={() => set({ limitHit: 0 })}>{t("app.dismiss")}</button>
         </div>
       )}
       <Toolbar />
@@ -108,18 +120,18 @@ function StatusBar() {
   const on = all.filter((s) => s.online);
   return (
     <div className="status">
-      <span>Total <b>{all.length}</b> students</span>
-      <span>Online <b>{on.length}</b></span>
-      <span>Logged in <b>{on.filter((s) => s.login).length}</b></span>
-      <span>Selected <b>{sel.length}</b></span>
+      <span>{t("app.total")} <b>{all.length}</b> {t("app.students", { count: all.length })}</span>
+      <span>{t("app.online")} <b>{on.length}</b></span>
+      <span>{t("app.loggedIn")} <b>{on.filter((s) => s.login).length}</b></span>
+      <span>{t("app.selected")} <b>{sel.length}</b></span>
       {lic && lic.mode !== "Licensed" && (
-        <button className="btn sm ghost lic-badge" title={`License: ${lic.mode} — open About → License`} onClick={() => openDialog("about")}>
-          {lic.mode === "Trial" ? `Trial: ${lic.daysLeft ?? 0} days left` : `Unlicensed: ${lic.maxStudents === UNLIMITED ? "unlimited" : lic.maxStudents} students`}
+        <button className="btn sm ghost lic-badge" title={t("app.licTitle", { mode: lic.mode })} onClick={() => openDialog("about")}>
+          {lic.mode === "Trial" ? t("app.trialLeft", { n: lic.daysLeft ?? 0 }) : t("app.unlicensed", { n: lic.maxStudents === UNLIMITED ? t("app.unlimited") : lic.maxStudents })}
         </button>
       )}
       <span className="key">
-        <button className="btn sm ghost" onClick={() => openDialog("pairing")}><MonitorSmartphone size={13} />Add computers</button>
-        Room <b>{roomName()}</b> · Channel <b>{cfg?.channel}</b>
+        <button className="btn sm ghost" onClick={() => openDialog("pairing")}><MonitorSmartphone size={13} />{t("app.addComputers")}</button>
+        {t("app.room")} <b>{roomName()}</b> · {t("app.channel")} <b>{cfg?.channel}</b>
       </span>
     </div>
   );

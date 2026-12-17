@@ -15,6 +15,14 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use tokio::sync::mpsc;
 
 type Res<T> = Result<T, String>;
+use labcore::i18n::t as tr;
+
+/// The UI language (saved in settings, or the OS one): Rust-side messages follow it.
+#[tauri::command]
+fn set_lang(lang: String) {
+    labcore::i18n::set_lang(&lang);
+}
+
 fn er<E: std::fmt::Display>(x: E) -> String {
     x.to_string()
 }
@@ -180,7 +188,7 @@ fn room_name(cfg: &Value) -> String {
     }
 }
 fn default_room() -> String {
-    format!("Room on {}", sys::hostname())
+    tr("rs.roomOn", &[("host", &sys::hostname())])
 }
 
 fn default_cfg() -> Value {
@@ -248,7 +256,7 @@ fn accounts_set(st: State<St>, accounts: Vec<Value>) -> Res<()> {
         for mut a in accounts {
             let name = a["name"].as_str().unwrap_or("").trim().to_string();
             if name.is_empty() {
-                return Err("account name is empty".into());
+                return Err(tr("rs.accEmpty", &[]));
             }
             let hash = match a.get("password").and_then(Value::as_str) {
                 Some(pw) => json!(auth::hash_password(&salt, pw)),
@@ -260,7 +268,7 @@ fn accounts_set(st: State<St>, accounts: Vec<Value>) -> Res<()> {
             out.push(a);
         }
         if !out.iter().any(|a| a["perms"] == "*" && a["disabled"] != true) {
-            return Err("keep at least one enabled administrator account".into());
+            return Err(tr("rs.keepAdmin", &[]));
         }
         c["accounts"] = json!(out);
     }
@@ -278,7 +286,7 @@ async fn login(app: AppHandle, user: String, password: String, course: String, t
             .and_then(|a| a.iter().find(|a| a["name"] == user.as_str() && a["disabled"] != true))
             .filter(|a| a["hash"].as_str() == Some(&auth::hash_password(&salt, &password)))
             .cloned()
-            .ok_or("Wrong user name or password")?;
+            .ok_or_else(|| tr("rs.wrongLogin", &[]))?;
         c["course"] = json!(course);
         c["teacher"] = json!(teacher);
         let last = c["channel"].as_u64().and_then(|n| u8::try_from(n).ok()).filter(|&n| n > 0);
@@ -300,7 +308,7 @@ async fn login(app: AppHandle, user: String, password: String, course: String, t
     } else {
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", CONTROL_PORT))
             .await
-            .map_err(|e| format!("port {CONTROL_PORT} busy - is another teacher console running? ({e})"))?;
+            .map_err(|e| tr("rs.portBusy", &[("port", &CONTROL_PORT.to_string()), ("error", &e.to_string())]))?;
         let audio = Audio::new(channel, ip).map_err(er)?;
         let vtx = Arc::new(VideoTx::new(channel, ip).map_err(er)?);
         st.engines.set(Engines { audio, vtx }).ok();
@@ -501,7 +509,7 @@ async fn pair_conn(app: &AppHandle, mut s: tokio::net::TcpStream, hello: Value, 
 #[tauri::command]
 fn pairing_open(st: State<St>) -> Res<Value> {
     if st.session.lock().unwrap().is_none() {
-        return Err("sign in first".into());
+        return Err(tr("rs.signInFirst", &[]));
     }
     let pin = auth::new_pin();
     *st.pairing.lock().unwrap() = Some(Pairing { pin: pin.clone(), fails: 0, failed: 0 });
@@ -525,7 +533,7 @@ fn on_student_msg(app: &AppHandle, id: &str, f: net::Frame) {
         }
         "upload" => {
             if let Err(e) = receive_upload(app, id, &f) {
-                app.emit("toast", format!("Receiving file failed: {e}")).ok();
+                app.emit("toast", tr("rs.recvFailed", &[("error", &e.to_string())])).ok();
             }
         }
         // only receive_upload reports finished uploads; a student's own "uploaded" would name any path
@@ -760,10 +768,10 @@ fn license_get(st: State<St>) -> Value {
 #[tauri::command]
 fn license_load(app: AppHandle, st: State<St>, path: String) -> Res<Value> {
     let text = std::fs::read_to_string(&path).map_err(er)?;
-    let lic = license::verify_license(&text, license::vendor_public_key()).map_err(|e| format!("Not a valid LanLab license: {e}"))?;
+    let lic = license::verify_license(&text, license::vendor_public_key()).map_err(|e| tr("rs.badLicense", &[("error", &e.to_string())]))?;
     let machine = license::machine_code();
     if !lic.machine.eq_ignore_ascii_case(&machine) {
-        return Err(format!("This license is for computer {}, but this computer's code is {machine}", lic.machine));
+        return Err(tr("rs.wrongMachine", &[("lic", &lic.machine), ("machine", &machine)]));
     }
     std::fs::create_dir_all(cfg_dir()).map_err(er)?;
     std::fs::write(cfg_dir().join("license.lic"), text).map_err(er)?;
@@ -845,7 +853,7 @@ fn update_local() -> Value {
 /// Network test: tell the students, then send the numbered packets to this room's class groups.
 #[tauri::command]
 fn nettest(app: AppHandle, st: State<St>, ids: Vec<String>, count: u32, ms: u64) -> Res<String> {
-    let ch = st.session.lock().unwrap().as_ref().ok_or("sign in first")?.channel;
+    let ch = st.session.lock().unwrap().as_ref().ok_or_else(|| tr("rs.signInFirst", &[]))?.channel;
     let (count, ms) = (count.clamp(1, 10_000), ms.clamp(1, 1000));
     let id = nettest::new_id();
     send(st, ids, json!({"t": "nettest", "id": id, "count": count, "ms": ms}))?;
@@ -855,7 +863,7 @@ fn nettest(app: AppHandle, st: State<St>, ids: Vec<String>, count: u32, ms: u64)
         std::thread::sleep(Duration::from_millis(500));
         if let Err(e) = nettest::send(ch, net::primary_ip(), &tid, count, ms) {
             logln!("network test: {e}");
-            app.emit("toast", format!("Network test failed: {e}")).ok();
+            app.emit("toast", tr("rs.nettestFailed", &[("error", &e.to_string())])).ok();
         }
     });
     Ok(id)
@@ -1124,7 +1132,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            cfg_get, cfg_set, accounts_set, login, send, send_files, audio_routes, audio_devices, audio_input, audio_gain,
+            set_lang, cfg_get, cfg_set, accounts_set, login, send, send_files, audio_routes, audio_devices, audio_input, audio_gain,
             audio_level, rec_start, rec_stop, cast_start, cast_stop, push_frame, share, local_ip, wol, read_text,
             write_text, write_blob, list_dir, open_path, reveal_path, default_dir, set_upload_dir, screenshot, monitors, open_window,
             pairing_open, pairing_close, nettest, diag_export, license_get, license_load, update_check, update_download,

@@ -5,6 +5,7 @@ import { letter, parseText } from "../../shared/exam";
 import { toast, toastErr } from "../../shared/ui";
 import { displayName, onlineIds, openDialog, patchStudent, S, send, setVoice, st } from "../state";
 import { onStudentMsg } from "../hub";
+import { t } from "../../shared/i18n";
 
 type Kind = "buzz" | "choice" | "oral" | "write";
 type Answer = { id: string; value: unknown; at: number };
@@ -43,7 +44,7 @@ export function ExercisePanel() {
   }, [qi, qs]);
 
   const start = () => {
-    if (!onlineIds().length) return toast("No students online", true);
+    if (!onlineIds().length) return toast(t("nt.noOnline"), true);
     setAnswers([]);
     setLive(true);
     send(onlineIds(), { t: "quiz", kind, text, n, first: !!st().cfg!.settings.buzzFirstOnly });
@@ -67,11 +68,11 @@ export function ExercisePanel() {
     setVoice(id ? { kind: "demo", ids: [id] } : { kind: "none" });
   };
   const importTxt = async () => {
-    const p = await pickFile([{ name: "Text", extensions: ["txt"] }]);
+    const p = await pickFile([{ name: t("ia.text"), extensions: ["txt"] }]);
     if (!p) return;
     try {
       const parsed = parseText(await invoke<string>("read_text", { path: p })).filter((q) => q.options.length);
-      if (!parsed.length) return toast("No choice questions found (number them “1.” and give options “A.”…)", true);
+      if (!parsed.length) return toast(t("exr.noQ"), true);
       setQs(parsed.map((q) => ({ text: q.text, options: q.options, answer: q.answer })));
       setQi(0);
       setKind("choice");
@@ -84,28 +85,28 @@ export function ExercisePanel() {
   const K = (k: Kind, icon: React.ReactNode, l: string) => <button className={"btn sm" + (kind === k ? " on" : " ghost")} disabled={live} onClick={() => { setKind(k); setAnswers([]); }}>{icon}{l}</button>;
   return (
     <>
-      <div className="row wrap">{K("buzz", <BellRing size={13} />, "Buzzer")}{K("choice", <FileText size={13} />, "Choice")}{K("oral", <Mic size={13} />, "Oral answer")}{K("write", <PenLine size={13} />, "Writing")}</div>
+      <div className="row wrap">{K("buzz", <BellRing size={13} />, t("exr.buzz"))}{K("choice", <FileText size={13} />, t("qt.choice"))}{K("oral", <Mic size={13} />, t("exr.oral"))}{K("write", <PenLine size={13} />, t("exr.write"))}</div>
       <div className="card">
-        <textarea className="input" rows={4} value={text} disabled={live} onChange={(e) => setText(e.target.value)} placeholder={kind === "buzz" ? "Question (optional) — first to buzz answers" : "Question shown to students (or ask it aloud)"} />
+        <textarea className="input" rows={4} value={text} disabled={live} onChange={(e) => setText(e.target.value)} placeholder={kind === "buzz" ? t("exr.phBuzz") : t("exr.ph")} />
         {kind === "choice" && (
           <>
-            <div className="row">Options <select className="input" value={n} disabled={live} onChange={(e) => setN(+e.target.value)}>{[2, 3, 4, 5, 6, 7, 8].map((x) => <option key={x}>{x}</option>)}</select>
-              <span className="muted small">Correct:</span>
+            <div className="row">{t("exr.options")} <select className="input" value={n} disabled={live} onChange={(e) => setN(+e.target.value)}>{[2, 3, 4, 5, 6, 7, 8].map((x) => <option key={x}>{x}</option>)}</select>
+              <span className="muted small">{t("exr.correct")}</span>
               {Array.from({ length: n }, (_, k) => <label key={k} className="check"><input type="checkbox" checked={correct.includes(k)} onChange={(e) => setCorrect(e.target.checked ? [...correct, k] : correct.filter((x) => x !== k))} />{letter(k)}</label>)}
             </div>
             <div className="row">
-              <button className="btn ghost sm" disabled={live} onClick={importTxt}>Import .txt</button>
-              {qs.length > 0 && <><button className="btn ghost sm" disabled={live || qi === 0} onClick={() => setQi(qi - 1)}>Previous</button><span className="small">{qi + 1}/{qs.length}</span><button className="btn ghost sm" disabled={live || qi >= qs.length - 1} onClick={() => setQi(qi + 1)}>Next</button></>}
+              <button className="btn ghost sm" disabled={live} onClick={importTxt}>{t("exr.import")}</button>
+              {qs.length > 0 && <><button className="btn ghost sm" disabled={live || qi === 0} onClick={() => setQi(qi - 1)}>{t("exr.prev")}</button><span className="small">{qi + 1}/{qs.length}</span><button className="btn ghost sm" disabled={live || qi >= qs.length - 1} onClick={() => setQi(qi + 1)}>{t("exr.next")}</button></>}
             </div>
           </>
         )}
       </div>
       {live
-        ? <button className="btn danger" onClick={stop}><Square size={14} />End and show results</button>
-        : <button className="btn" onClick={start}><Play size={14} />Start exercise</button>}
+        ? <button className="btn danger" onClick={stop}><Square size={14} />{t("exr.end")}</button>
+        : <button className="btn" onClick={start}><Play size={14} />{t("exr.start")}</button>}
       {(live || answers.length > 0) && (
         <div className="card">
-          <h4>Answers {answers.length} / {onlineIds().length}</h4>
+          <h4>{t("exr.answers", { n: answers.length, total: onlineIds().length })}</h4>
           {kind === "choice" && <div className="row wrap">{counts.map((c, k) => <span key={k} className="chip" style={{ background: correct.includes(k) ? "#dcfce7" : undefined }}>{letter(k)}: {c}</span>)}</div>}
           <div className="list" style={{ maxHeight: 260 }}>
             {answers.map((a, i) => (
@@ -114,8 +115,8 @@ export function ExercisePanel() {
                 <span className="ellipsis grow">{students[a.id] ? displayName(students[a.id]) : a.id}
                   {kind === "choice" && <b> — {picks(a.value).map(letter).join(",")}</b>}
                   {kind === "write" && <span className="muted"> — {String(a.value ?? "")}</span>}</span>
-                {kind === "oral" && (a.value as any)?.path && <button className="btn sm ghost" onClick={() => openDialog("player", { path: (a.value as any).path })}>Play</button>}
-                {(kind === "buzz" || kind === "oral") && <button className={"btn sm" + (speaker === a.id ? " on" : " ghost")} onClick={() => allowSpeak(speaker === a.id ? null : a.id)}><Mic size={12} />{speaker === a.id ? "Stop" : "Speak"}</button>}
+                {kind === "oral" && (a.value as any)?.path && <button className="btn sm ghost" onClick={() => openDialog("player", { path: (a.value as any).path })}>{t("ui.play")}</button>}
+                {(kind === "buzz" || kind === "oral") && <button className={"btn sm" + (speaker === a.id ? " on" : " ghost")} onClick={() => allowSpeak(speaker === a.id ? null : a.id)}><Mic size={12} />{speaker === a.id ? t("common.stop") : t("exr.speak")}</button>}
               </div>
             ))}
           </div>

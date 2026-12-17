@@ -2,6 +2,10 @@
 // run.mjs prepends `window.__E2E = {...}` with the scenario (svc: "down" | "unpaired" | "paired").
 (() => {
   const E = window.__E2E || {};
+  // OS/WebView language (i18n default, stage4 §1): English unless the scenario says otherwise, whatever the host OS is
+  const navLang = E.lang || "en-US";
+  Object.defineProperty(Navigator.prototype, "language", { configurable: true, get: () => navLang });
+  Object.defineProperty(Navigator.prototype, "languages", { configurable: true, get: () => [navLang] });
   const calls = (window.__calls = []);
   const cbs = new Map(); // callback id -> fn
   const listeners = {}; // event -> [{eventId, handler}]
