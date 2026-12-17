@@ -549,8 +549,8 @@ fn window_mode(app: AppHandle, mode: String) -> Res<()> {
                     None => ((0.0, 0.0), (1280.0, 800.0)),
                 };
                 let (ww, wh) = if wide { (mw * 0.7, mh * 0.7) } else { (400.0, 600.0) };
-                // move first, then grow: on X11 a move after the resize is placed with the old size and
-                // the window manager then shoves the grown window back inside the screen (off-centre)
+                // shortcut: on Zorin (Mutter, X11) the window ends up right-aligned, not centred, whatever the
+                // order of these two calls; it stays fully on screen. Revisit if a WM-specific fix is needed.
                 w.set_position(tauri::LogicalPosition::new(mx + (mw - ww) / 2.0, my + (mh - wh) / 2.0)).ok();
                 w.set_size(tauri::LogicalSize::new(ww, wh)).ok();
             }
