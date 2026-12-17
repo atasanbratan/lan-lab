@@ -16,6 +16,9 @@ use image::{codecs::jpeg::JpegEncoder, imageops, DynamicImage, RgbaImage};
 
 const HDR: usize = 12;
 const CHUNK: usize = 1200;
+/// Packets sent back-to-back before pacing, and the average time per packet (~50 Mbit/s).
+const PACE_BURST: usize = 8;
+const PACE_GAP: Duration = Duration::from_micros(190);
 /// Most packets one frame may have (~4.9 MB of JPEG); larger counts are refused on receive.
 const MAX_PARTS: usize = 4096;
 /// Senders reassembled at once; more distinct sources reset the table.
@@ -47,6 +50,7 @@ impl VideoTx {
         }
         let addr = (crate::net::mcast_addr(78, ch, group), crate::VIDEO_PORT);
         let mut pkt = Vec::with_capacity(HDR + CHUNK);
+        let start = Instant::now();
         for (i, c) in chunks.iter().enumerate() {
             pkt.clear();
             pkt.extend([b'L', b'V', ch, group]);
@@ -58,9 +62,12 @@ impl VideoTx {
                 return;
             }
             self.sock.send_to(&pkt, addr).ok();
-            if i % 48 == 47 {
-                // pace bursts so switch/NIC buffers don't overflow
-                std::thread::sleep(Duration::from_micros(500));
+            if i % PACE_BURST == PACE_BURST - 1 {
+                // one lost packet loses the frame: keep to PACE_GAP per packet so switch/NIC buffers don't overflow
+                // (48-packet bursts lost ~70% of packets on a Windows student with a Realtek card)
+                if let Some(rest) = (PACE_GAP * (i as u32 + 1)).checked_sub(start.elapsed()) {
+                    std::thread::sleep(rest);
+                }
             }
         }
     }
