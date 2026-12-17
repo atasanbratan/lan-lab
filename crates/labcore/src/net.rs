@@ -211,6 +211,14 @@ pub fn listen_beacons(timeout: Duration) -> Vec<(Ipv4Addr, Beacon)> {
     seen
 }
 
+/// A teacher on two networks shared with the student is heard from two addresses: keep its first entry only.
+/// shortcut: a host copying the kid can win that slot, but SPAKE2 pairing then just fails (no key leaks);
+/// try every address when pairing if that ever matters.
+pub fn one_per_kid(seen: &mut Vec<(Ipv4Addr, Beacon)>) {
+    let mut kids = std::collections::HashSet::new();
+    seen.retain(|(_, b)| kids.insert(b.kid.clone()));
+}
+
 fn beacon_socket() -> std::io::Result<UdpSocket> {
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_reuse_address(true)?;

@@ -601,6 +601,7 @@ async fn check_admin(svc: &Svc, pw: &str) -> bool {
 async fn rooms() -> Vec<Value> {
     let mut seen = tokio::task::spawn_blocking(|| net::listen_beacons(Duration::from_secs(3))).await.unwrap_or_default();
     seen.sort_by_key(|(_, b)| !b.pairing);
+    net::one_per_kid(&mut seen);
     seen.into_iter()
         .map(|(ip, b)| json!({"ip": ip.to_string(), "port": b.port, "room": b.room, "teacher": b.teacher, "course": b.course, "kid": b.kid, "pairing": b.pairing}))
         .collect()
