@@ -104,6 +104,7 @@ export function targets(requireSel = false): string[] {
 }
 
 export async function send(ids: string[] | "all", msg: Record<string, unknown>) {
+  if (ids !== "all" && !ids.length) return; // the service reads [] as everyone: "the others" in a one-student class would reach that student too
   try {
     const r = await invoke<{ reached: number; skipped: number; warning?: string }>("send", { ids: ids === "all" ? [] : ids, msg });
     if (r?.warning) toast(r.warning, true);

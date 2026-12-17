@@ -1095,6 +1095,64 @@ async function main() {
       item("Play button is on top (elementFromPoint)", r.onTop, `hit ${r.hit}`, file);
       item("video ends above the transport bar", r.videoBottom <= r.barTop + 0.5, `video bottom ${r.videoBottom}, bar top ${r.barTop}`, file);
     });
+
+    // regression: the service reads ids [] as everyone, so "the others" in a one-student class reached the interpreter
+    await runCase("20 interpretation with one student: the listener view is not broadcast to everyone", async () => {
+      await viewport(1440, 900);
+      await goto("/teacher.html");
+      await waitFor(`${q(".login form button")}`, "login form");
+      await click(q(".login form button"));
+      await waitFor(`document.querySelector(".app .toolbar") && window.__listening("student") > 0`, "main shell");
+      await emit("student", { ev: "join", ...STUDENTS[0] });
+      await waitFor(`document.querySelectorAll(".tile").length === 1`, "1 student tile");
+      await click(q(".tile", 0));
+      await waitFor(`document.querySelectorAll(".tile.sel").length === 1`, "selection");
+      await evaluate(pickClip);
+      await click(tool("Simultaneous translation"));
+      await waitFor(openFile, "interpretation panel");
+      await click(openFile);
+      await waitFor(`document.querySelector(".player video")`, "clip loaded");
+      const c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Interpretation begins"));
+      await waitFor(btn("Stop interpreting"), "interpreting");
+      await sleep(300);
+      const sends = await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send").map((c) => c.args)`);
+      const toInterpreter = sends.filter((a) => JSON.stringify(a.ids) === '["s01"]' && a.msg.v === "media" && a.msg.muted === false);
+      const toAll = sends.filter((a) => a.ids.length === 0 && (a.msg.allowOriginal || a.msg.v === "media"));
+      item("interpreter gets its own media view (ids [s01], not muted)", toInterpreter.length === 1, JSON.stringify(sends.map((a) => [a.ids, a.msg.t, a.msg.v])));
+      item("no listener view sent with ids [] (= everyone)", toAll.length === 0, JSON.stringify(toAll));
+      const c1 = await evaluate(`window.__calls.length`);
+      await click(btn("Stop interpreting"));
+      await waitFor(btn("Interpretation begins"), "stopped");
+      await sleep(200);
+      const stopAll = await evaluate(`window.__calls.slice(${c1}).filter((c) => c.cmd === "send" && c.args.ids.length === 0 && c.args.msg.t === "view" && c.args.msg.v === "none").length`);
+      item('Stop still sends view none to "all" (ids [])', stopAll === 1, `${stopAll} send(s)`);
+    });
+
+    // regression: the <video> ref callback re-muted the clip on every re-render, i.e. on every 2 s media sync
+    await runCase("21 student: 'hear original quietly' survives media syncs", async () => {
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      await emit("cmd", { t: "view", v: "media", url: "/f/t/film.mp4", video: true, muted: true, allowOriginal: true, full: false, title: "x" });
+      await waitFor(`document.querySelector(".s-media video") && document.querySelector(".s-media input[type=checkbox]")`, "media view with the original checkbox");
+      const vid = `(() => { const v = document.querySelector(".s-media video"); return { muted: v.muted, volume: v.volume }; })()`;
+      const box = `document.querySelector(".s-media input[type=checkbox]")`;
+      item("starts muted", (await evaluate(vid)).muted === true, JSON.stringify(await evaluate(vid)));
+      await click(box);
+      await waitFor(`${box}.checked`, "checkbox ticked");
+      for (const pos of [2, 4, 6]) {
+        await emit("cmd", { t: "media", pos, playing: false });
+        await sleep(150);
+      }
+      const on = await evaluate(vid);
+      item("ticked: still unmuted at volume 0.25 after 3 media syncs", on.muted === false && on.volume === 0.25, JSON.stringify(on));
+      await click(box);
+      await waitFor(`!${box}.checked`, "checkbox unticked");
+      await emit("cmd", { t: "media", pos: 8, playing: false });
+      await sleep(150);
+      const off = await evaluate(vid);
+      item("unticked: muted again at full volume", off.muted === true && off.volume === 1, JSON.stringify(off));
+    });
   } finally {
     await cleanup(browserWs);
   }

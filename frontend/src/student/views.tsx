@@ -83,7 +83,7 @@ function MediaView({ v }: { v: Msg }) {
   useFollow(el);
   useEffect(() => {
     if (el.current) el.current.muted = !!v.muted && !original;
-    if (original && el.current) el.current.volume = 0.25;
+    if (el.current) el.current.volume = original ? 0.25 : 1;
   }, [v.muted, original]);
   const video = v.video ?? isVideo(v.url);
   return (
@@ -91,7 +91,7 @@ function MediaView({ v }: { v: Msg }) {
       {!v.full && <Title right={v.allowOriginal && <label className="check small"><input type="checkbox" checked={original} onChange={(e) => setOriginal(e.target.checked)} />{t("sv.original")}</label>}>{v.title}</Title>}
       {v.banner && <div className="s-banner">{v.banner}</div>}
       <div className="s-video">
-        <video ref={(e) => { el.current = e; if (e) e.muted = !!v.muted; }} src={abs(v.url)} autoPlay={v.autoplay} controls={!v.lock && !v.full} style={{ display: video ? undefined : "none" }} />
+        <video ref={el} muted={!!v.muted && !original} src={abs(v.url)} autoPlay={v.autoplay} controls={!v.lock && !v.full} style={{ display: video ? undefined : "none" }} />
         {!video && <div className="s-audio"><Play size={40} /><span>{v.title}</span></div>}
       </div>
     </div>
