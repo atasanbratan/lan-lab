@@ -549,9 +549,10 @@ fn window_mode(app: AppHandle, mode: String) -> Res<()> {
                     None => ((0.0, 0.0), (1280.0, 800.0)),
                 };
                 let (ww, wh) = if wide { (mw * 0.7, mh * 0.7) } else { (400.0, 600.0) };
-                w.set_size(tauri::LogicalSize::new(ww, wh)).ok();
-                // not center(): on X11 it runs before the resize lands and centres the old size
+                // move first, then grow: on X11 a move after the resize is placed with the old size and
+                // the window manager then shoves the grown window back inside the screen (off-centre)
                 w.set_position(tauri::LogicalPosition::new(mx + (mw - ww) / 2.0, my + (mh - wh) / 2.0)).ok();
+                w.set_size(tauri::LogicalSize::new(ww, wh)).ok();
             }
             w.show().map_err(er)?;
             w.unminimize().ok();
