@@ -1,39 +1,133 @@
 import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
-import { BookOpen, FileUp, Hand, Headphones, MessageSquare, Mic, Users, WifiOff } from "lucide-react";
+import { BookOpen, FileUp, Hand, Headphones, MessageSquare, Mic, RefreshCw, Users, WifiOff } from "lucide-react";
 import "../shared/styles.css";
 import "./student.css";
 import { invoke, listen, pickFile } from "../shared/tauri";
-import { confirm, prompt, Prompts, toast, Toasts, useInterval, Vu } from "../shared/ui";
-import { Cfg, S, set, showPanel, st, startStudent, toTeacher } from "./state";
+import { confirm, Dialog, prompt, Prompts, toast, Toasts, useInterval, Vu } from "../shared/ui";
+import { S, set, showPanel, st, startStudent, toTeacher } from "./state";
 import { Views } from "./views";
 import { Overlays } from "./overlays";
 
-function Setup() {
-  const cfg = S.use((s) => s.cfg!);
-  const [f, setF] = useState({ name: cfg.name || cfg.user || "", channel: cfg.channel, key: "" });
+type Room = { ip: string; port: number; room: string; teacher: string; course: string; kid: string; pairing: boolean };
+
+/** Pair with a classroom: pick a room found on the network, type the teacher's 6-digit PIN. */
+function Join() {
+  const svc = S.use((s) => s.svc!);
+  const joining = S.use((s) => s.joining);
+  const [rooms, setRooms] = useState<Room[] | null>(null);
+  const [sel, setSel] = useState<Room | null>(null);
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const save = async () => {
+  const refresh = () => {
+    setRooms(null);
+    setErr("");
+    invoke<Room[]>("svc_rooms").then(
+      (r) => {
+        setRooms(r);
+        setSel((cur) => r.find((x) => cur && x.ip === cur.ip && x.kid === cur.kid) ?? r.find((x) => x.pairing) ?? null);
+      },
+      (e) => {
+        setRooms([]);
+        setErr(String(e));
+      },
+    );
+  };
+  useEffect(refresh, []);
+  const join = async () => {
+    if (!sel) return;
+    setBusy(true);
+    setErr("");
     try {
-      await invoke("cfg_set", { admin: "", patch: { name: f.name, channel: Number(f.channel), key: f.key.trim().toUpperCase() } });
-      set({ cfg: await invoke<Cfg>("cfg_get") });
+      await invoke("svc_pair", { ip: sel.ip, port: sel.port, pin, admin: joining?.admin ?? "" });
+      set({ joining: null });
+      toast(`Joined ${sel.room || sel.teacher}`);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="s-setup" onSubmit={(e) => (e.preventDefault(), join())}>
+      <h1><Headphones color="#2563eb" /> Join a classroom</h1>
+      <div className="muted">Choose your classroom, then type the 6-digit PIN your teacher shows in “Add computers”.</div>
+      <div className="row"><b className="grow">Classrooms</b><button type="button" className="btn sm ghost" disabled={!rooms} onClick={refresh}><RefreshCw size={13} />Refresh</button></div>
+      <div className="list" style={{ maxHeight: 220 }}>
+        {!rooms && <div className="item muted">Looking for classrooms…</div>}
+        {rooms?.length === 0 && <div className="item muted">No classrooms found. Make sure the teacher app is running, then refresh.</div>}
+        {rooms?.map((r) => (
+          <div key={r.ip + r.kid} className={"item" + (sel?.ip === r.ip && sel?.kid === r.kid ? " sel" : "")} onClick={() => setSel(r)}>
+            <div className="grow">
+              <b>{r.room || "Unnamed room"}</b>
+              <div className="small muted">{[r.teacher, r.course].filter(Boolean).join(" · ")}</div>
+            </div>
+            {r.pairing && <span className="small" style={{ color: "var(--ok)" }}>Adding computers</span>}
+          </div>
+        ))}
+      </div>
+      <label className="field">PIN<input className="input" inputMode="numeric" autoComplete="off" maxLength={6} placeholder="6 digits" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))} /></label>
+      {err && <div style={{ color: "var(--bad)" }}>{err}</div>}
+      <div className="row">
+        {joining && svc.paired && <button type="button" className="btn ghost" onClick={() => set({ joining: null })}>Cancel</button>}
+        <span className="spacer" />
+        <button className="btn" disabled={!sel || pin.length !== 6 || busy}>{busy ? "Joining…" : "Join"}</button>
+      </div>
+      <div className="muted small">Computer: {svc.host} · version {svc.version}</div>
+    </form>
+  );
+}
+
+function ServiceDown() {
+  return (
+    <div className="s-setup">
+      <h1><WifiOff color="var(--bad)" /> LanLab service is not running</h1>
+      <div className="muted">This app needs the “LanLab Student Service”. Ask your teacher or administrator to start it, or reinstall LanLab Student.</div>
+      <div className="muted small">Retrying automatically…</div>
+    </div>
+  );
+}
+
+/** Admin settings (opened from the tray with the admin password). */
+function Settings() {
+  const open = S.use((s) => s.settings);
+  const svc = S.use((s) => s.svc);
+  const [f, setF] = useState({ name: "", allowCommands: true, pw: "", pw2: "" });
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    if (open && svc) setF({ name: svc.name === svc.host ? "" : svc.name, allowCommands: svc.allowCommands, pw: "", pw2: "" });
+    setErr("");
+  }, [open]);
+  if (!open || !svc) return null;
+  const close = () => set({ settings: null });
+  const save = async () => {
+    if (f.pw !== f.pw2) return setErr("The new passwords do not match");
+    const patch: Record<string, unknown> = { name: f.name.trim(), allowCommands: f.allowCommands };
+    if (f.pw) patch.newAdmin = f.pw;
+    try {
+      await invoke("svc_cfg_set", { admin: open.admin, patch });
+      toast("Settings saved");
+      close();
     } catch (e) {
       setErr(String(e));
     }
   };
+  const leave = async () => {
+    if (!(await confirm("Leave classroom", `Disconnect this computer from ${svc.room || "its classroom"}? You will need a new PIN to join again.`))) return;
+    invoke("svc_unpair", { admin: open.admin }).then(close, (e) => setErr(String(e)));
+  };
   return (
-    <form className="s-setup" onSubmit={(e) => (e.preventDefault(), save())}>
-      <h1><Headphones color="#2563eb" /> Join your class</h1>
-      <div className="muted">Ask your teacher for the channel and classroom key. You only do this once.</div>
-      <label className="field">Your name<input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus /></label>
-      <div className="row">
-        <label className="field" style={{ width: 90 }}>Channel<input className="input" type="number" min={1} max={255} value={f.channel} onChange={(e) => setF({ ...f, channel: +e.target.value })} /></label>
-        <label className="field grow">Classroom key<input className="input" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} placeholder="e.g. K7PX2M9Q" /></label>
-      </div>
+    <Dialog title="Settings" onClose={close} width={400}
+      footer={<><button className="btn ghost" onClick={close}>Cancel</button><button className="btn" onClick={save}>Save</button></>}>
+      <label className="field">Display name<input className="input" value={f.name} placeholder={svc.host} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+      <label className="check"><input type="checkbox" checked={f.allowCommands} onChange={(e) => setF({ ...f, allowCommands: e.target.checked })} />Allow the teacher to run programs on this computer</label>
+      <label className="field">New administrator password<input className="input" type="password" value={f.pw} onChange={(e) => setF({ ...f, pw: e.target.value })} /></label>
+      <label className="field">Repeat new password<input className="input" type="password" value={f.pw2} onChange={(e) => setF({ ...f, pw2: e.target.value })} /></label>
+      <div className="muted small">Leave the password fields empty to keep the current password.</div>
+      {svc.paired && <div className="row"><span className="muted small grow">Classroom: {svc.room || "—"}</span><button className="btn sm ghost" onClick={leave}>Leave classroom</button></div>}
       {err && <div style={{ color: "var(--bad)" }}>{err}</div>}
-      <button className="btn" disabled={!f.key.trim()}>Join</button>
-      <div className="muted small">Computer: {cfg.host} · version {cfg.version}</div>
-    </form>
+    </Dialog>
   );
 }
 
@@ -44,12 +138,11 @@ export async function submitFile() {
 }
 
 function Panel() {
-  const cfg = S.use((s) => s.cfg!);
+  const svc = S.use((s) => s.svc!);
   const teacher = S.use((s) => s.teacher);
   const status = S.use((s) => s.status);
   const hand = S.use((s) => s.hand);
   const offline = S.use((s) => s.offline);
-  const connError = S.use((s) => s.connError);
   const [level, setLevel] = useState(0);
   useInterval(() => invoke<number>("rec_level").then(setLevel).catch(() => {}), 200);
   const raise = () => {
@@ -62,8 +155,8 @@ function Panel() {
       <header>
         <Headphones size={22} />
         <div className="grow">
-          <b>{cfg.name || cfg.host}</b>
-          <div className="small">{teacher ? `${teacher.name} · ${teacher.course}` : connError ? connError : `Looking for the teacher on channel ${cfg.channel}…`}</div>
+          <b>{svc.name || svc.host}</b>
+          <div className="small">{teacher ? `${teacher.name} · ${teacher.course}` : `Waiting for the teacher${svc.room ? ` of ${svc.room}` : ""}…`}</div>
         </div>
         {!teacher && <WifiOff size={18} />}
       </header>
@@ -82,17 +175,20 @@ function Panel() {
 }
 
 function App() {
-  const cfg = S.use((s) => s.cfg);
+  const svc = S.use((s) => s.svc);
+  const down = S.use((s) => s.svcDown);
+  const joining = S.use((s) => s.joining);
   const view = S.use((s) => s.view);
   useEffect(() => {
     startStudent();
     const un = listen<string>("tray", ({ payload: id }) => tray(id));
     return () => void un.then((f) => f());
   }, []);
-  if (!cfg) return null;
+  if (!svc && !down) return null;
   return (
     <>
-      {!cfg.configured ? <Setup /> : view.v === "none" ? <Panel /> : <Views />}
+      {down || !svc ? <ServiceDown /> : !svc.paired || joining ? <Join /> : view.v === "none" ? <Panel /> : <Views />}
+      <Settings />
       <Overlays />
       <Prompts />
       <Toasts />
@@ -103,7 +199,9 @@ function App() {
 async function admin(title: string): Promise<string | null> {
   const pw = await prompt(title, { label: "Administrator password (empty if never set)", password: true });
   if (pw == null) return null;
-  if (!(await invoke<boolean>("check_admin", { password: pw }))) {
+  const ok = await invoke<boolean>("check_admin", { password: pw }).catch((e) => (toast(String(e), true), null));
+  if (ok === null) return null;
+  if (!ok) {
     toast("Wrong administrator password", true);
     return null;
   }
@@ -126,25 +224,20 @@ async function tray(id: string) {
     case "submit":
       submitFile();
       break;
-    case "channel": {
-      const pw = await admin("Change channel");
+    case "classroom": {
+      const pw = await admin("Change classroom");
       if (pw == null) return;
-      const ch = await prompt("Change channel", { label: "Channel (1-255)", value: String(st().cfg!.channel) });
-      const key = ch && (await prompt("Classroom key", { label: "Classroom key for this channel (leave empty to keep)" }));
-      if (!ch) return;
-      await invoke("cfg_set", { admin: pw, patch: { channel: Number(ch), ...(key ? { key: key.trim().toUpperCase() } : {}) } }).then(() => toast("Channel changed"), (e) => toast(String(e), true));
-      set({ cfg: await invoke<Cfg>("cfg_get") });
+      set({ joining: { admin: pw } });
+      showPanel();
       break;
     }
-    case "password": {
-      const pw = await admin("Change administrator password");
-      if (pw == null) return;
-      const n = await prompt("New administrator password", { password: true });
-      if (n != null) invoke("cfg_set", { admin: pw, patch: { newAdmin: n } }).then(() => toast("Password changed"), (e) => toast(String(e), true));
+    case "settings": {
+      const pw = await admin("Settings");
+      if (pw != null) set({ settings: { admin: pw } });
       break;
     }
     case "about":
-      toast(`LanLab Student ${st().cfg?.version} — ${st().cfg?.host}`);
+      toast(`LanLab Student ${st().svc?.version ?? ""} — ${st().svc?.host ?? ""}`);
       showPanel();
       break;
     case "quit": {

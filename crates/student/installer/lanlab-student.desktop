@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=LanLab Student
+Exec=/usr/bin/lanlab-student
+Icon=lanlab-student
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

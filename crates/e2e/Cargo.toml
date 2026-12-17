@@ -1,0 +1,12 @@
+[package]
+name = "lanlab-e2e"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# End-to-end tests only (tests/*.rs): they spawn the real `lanlab-studentd` and drive it with a fake teacher and agent.
+[dev-dependencies]
+labcore.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

@@ -4,11 +4,15 @@ import { invoke, listen } from "../shared/tauri";
 import { toast } from "../shared/ui";
 
 export type Msg = { t?: string; [k: string]: any };
-export type Teacher = { name: string; course: string; ip: string; http: number } | null;
-export type Cfg = { channel: number; name: string; configured: boolean; host: string; user: string; version: string };
+export type Teacher = { name: string; course: string; ip: string; http: number; ch?: number } | null;
+/** State of the LanLab service (lanlab-studentd). */
+export type Svc = { paired: boolean; room: string; teacherName: string; connected: boolean; teacher: Teacher; name: string; host: string; allowCommands: boolean; version: string };
 
 export const S = createStore({
-  cfg: null as Cfg | null,
+  svc: null as Svc | null,
+  svcDown: false, // service not reachable
+  joining: null as null | { admin: string }, // "Change classroom": join screen with the checked admin password
+  settings: null as null | { admin: string }, // admin settings dialog
   teacher: null as Teacher,
   view: { v: "none" } as Msg,
   status: { banner: "", group: null as number | null, members: [] as string[] },
@@ -25,7 +29,6 @@ export const S = createStore({
   policy: { lockOnLoss: false, lockImage: "" },
   lastMedia: null as Msg | null, // latest media sync (pos/playing/muted)
   examEvent: null as Msg | null, // exam_media / exam_stop / exam_suspend / exam_recollect / oral_stop
-  connError: "",
 });
 export const st = S.get;
 export const set = S.set;
@@ -53,7 +56,7 @@ let current = "";
 export function applyWindow() {
   const s = st();
   let m = windowFor(s.view);
-  if (m === "hidden" && (s.quiz || s.rollcall || s.logon || s.notice || s.chatOpen || s.leader || !s.cfg?.configured)) m = "top";
+  if (m === "hidden" && (s.quiz || s.rollcall || s.logon || s.notice || s.chatOpen || s.leader || !s.svc?.paired || s.svcDown || s.joining || s.settings)) m = "top";
   if (m === "hidden" && !s.teacher && s.policy.lockOnLoss && s.view.v === "lock") m = "full";
   if (m !== current) {
     current = m;
@@ -67,11 +70,12 @@ export const showPanel = () => {
 
 export function startStudent() {
   S.subscribe(applyWindow);
-  invoke<Cfg>("cfg_get").then((cfg) => set({ cfg }));
+  invoke<Svc>("svc_state").then((svc) => set({ svc, svcDown: false }), () => set({ svcDown: true }));
+  listen<Svc | null>("svc_state", ({ payload }) => set(payload ? { svc: payload, svcDown: false } : { svcDown: true }));
   invoke<Teacher>("teacher").then((t) => set({ teacher: t || null }));
   listen<Teacher>("teacher", ({ payload }) => {
     const was = st().teacher;
-    set({ teacher: payload, connError: "" });
+    set({ teacher: payload });
     if (!payload) {
       // teacher gone: end activities; optionally lock (policy)
       set({ quiz: null, rollcall: null, leader: null, status: { banner: "", group: null, members: [] } });
@@ -79,7 +83,6 @@ export function startStudent() {
       else if (st().view.v !== "exam") set({ view: { v: "none" } });
     } else if (st().view.v === "lock" && st().view.text === "Connection to the teacher was lost.") set({ view: { v: "none" } });
   });
-  listen<string>("conn_error", ({ payload }) => set({ connError: payload }));
   listen<Msg>("cmd", ({ payload: m }) => onCmd(m));
   listen<{ path: string }>("file_received", ({ payload }) => toast("Received " + payload.path.split(/[\\/]/).pop()));
 }

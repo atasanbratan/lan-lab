@@ -60,9 +60,7 @@ pub fn os_name() -> String {
 pub fn open(target: &str) -> Result<()> {
     #[cfg(windows)]
     let r = command("cmd", &["/C", "start", "", target]).spawn();
-    #[cfg(target_os = "macos")]
-    let r = command("open", &[target]).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     let r = command("xdg-open", &[target]).spawn();
     r.map(|_| ()).map_err(|e| anyhow!("open {target}: {e}"))
 }
@@ -89,18 +87,7 @@ pub fn power(action: &str, force: bool) -> Result<()> {
         };
         run("shutdown", &a.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>())
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = force;
-        let what = match action {
-            "shutdown" => "shut down",
-            "reboot" => "restart",
-            "logoff" => "log out",
-            _ => bail!("unknown power action"),
-        };
-        run("osascript", &["-e", &format!("tell application \"System Events\" to {what}")])
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     {
         let _ = force;
         match action {
@@ -144,9 +131,7 @@ pub fn set_time(epoch_ms: i64) -> Result<()> {
         "powershell",
         &["-NoProfile", "-Command", &format!("Set-Date -Date ([DateTimeOffset]::FromUnixTimeMilliseconds({epoch_ms}).LocalDateTime)")],
     );
-    #[cfg(target_os = "macos")]
-    return run("date", &["-f", "%s", &(epoch_ms / 1000).to_string()]);
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     return run("date", &["-s", &format!("@{}", epoch_ms / 1000)]);
 }
 
@@ -166,9 +151,7 @@ pub fn set_volume(percent: u8) -> Result<()> {
         }
         Ok(())
     }
-    #[cfg(target_os = "macos")]
-    return run("osascript", &["-e", &format!("set volume output volume {p}")]);
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     return run("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &format!("{p}%")]);
 }
 
@@ -182,9 +165,7 @@ pub fn set_power_timeouts(monitor_min: u32, standby_min: u32) -> Result<()> {
         }
         Ok(())
     }
-    #[cfg(target_os = "macos")]
-    return run("pmset", &["-a", "displaysleep", &monitor_min.to_string(), "sleep", &standby_min.to_string()]);
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     {
         run("gsettings", &["set", "org.gnome.desktop.session", "idle-delay", &(monitor_min * 60).to_string()])?;
         let t = if standby_min == 0 { "nothing" } else { "suspend" };
@@ -209,12 +190,7 @@ pub fn set_resolution(w: u32, h: u32) -> Result<()> {
         }
         Ok(())
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (w, h);
-        bail!("changing resolution is not supported on macOS")
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     return run("xrandr", &["-s", &format!("{w}x{h}")]);
 }
 
@@ -233,12 +209,7 @@ pub fn device_policy(usb: &str, no_exec: bool, cdrom: bool) -> Result<()> {
         reg(&format!(r"{svc}\cdrom"), "Start", if cdrom { 1 } else { 4 })?;
         Ok(())
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (usb, no_exec, cdrom);
-        bail!("device control is not supported on macOS")
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     {
         let mut conf = String::new();
         if usb == "forbid" {
@@ -350,7 +321,7 @@ static LOCK_MOUSE: AtomicBool = AtomicBool::new(false);
 pub fn lock_input(kb: bool, mouse: bool) -> Result<()> {
     LOCK_KB.store(kb, Ordering::Relaxed);
     LOCK_MOUSE.store(mouse, Ordering::Relaxed);
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     {
         static HOOK: OnceLock<()> = OnceLock::new();
         HOOK.get_or_init(|| {
@@ -370,7 +341,7 @@ pub fn lock_input(kb: bool, mouse: bool) -> Result<()> {
         });
         Ok(())
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     {
         if kb || mouse {
             bail!("keyboard/mouse lock needs a full-screen lock on Linux");
@@ -401,7 +372,8 @@ impl Filter {
 
     /// For hosts: an entry matches the host itself or any subdomain; a full URL entry matches by prefix.
     pub fn allows_host(&self, host: &str) -> bool {
-        let host = host.to_lowercase();
+        // "youtube.com." is the same host as "youtube.com"; don't let the root dot dodge the list
+        let host = host.to_lowercase().trim_end_matches('.').to_string();
         let hit = || {
             self.list.iter().any(|e| {
                 let e = e.trim_start_matches("http://").trim_start_matches("https://").trim_start_matches("www.");
@@ -516,21 +488,7 @@ fn set_system_proxy(on: bool) -> Result<()> {
         }
         Ok(())
     }
-    #[cfg(target_os = "macos")]
-    {
-        let out = command("networksetup", &["-listallnetworkservices"]).output()?;
-        for svc in String::from_utf8_lossy(&out.stdout).lines().skip(1).filter(|l| !l.starts_with('*')) {
-            for kind in ["web", "secureweb"] {
-                if on {
-                    run("networksetup", &[&format!("-set{kind}proxy"), svc, "127.0.0.1", &PROXY_PORT.to_string()]).ok();
-                } else {
-                    run("networksetup", &[&format!("-set{kind}proxystate"), svc, "off"]).ok();
-                }
-            }
-        }
-        Ok(())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     {
         let _ = &addr;
         let g = |a: &[&str]| run("gsettings", a);

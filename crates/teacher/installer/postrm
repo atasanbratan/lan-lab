@@ -1,0 +1,11 @@
+#!/bin/sh
+# LanLab Teacher .deb postrm: drop firewall rules.
+set -e
+case "$1" in
+  remove|purge)
+    if command -v ufw >/dev/null 2>&1; then
+      for p in 47811/udp 47812/tcp 47813/tcp 47820/udp 47821/udp; do ufw delete allow "$p" >/dev/null 2>&1 || true; done
+    fi
+    ;;
+esac
+exit 0

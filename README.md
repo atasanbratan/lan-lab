@@ -20,29 +20,51 @@ The layout follows the original program, with a modern look:
 
 ## Getting started (development)
 
-Requirements: Rust (stable), Node 22+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
+Requirements: Rust (stable), Node 22+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS
+(on Ubuntu also the packages from the "Linux packages" step of `.github/workflows/ci.yml`).
 
 ```powershell
-.\script\dev.ps1 -Students 2
+.\script\dev.ps1 -Students 2      # Linux: ./script/dev.sh 2
 ```
 
-This starts the Vite dev server, the teacher, and two test students on one PC. `LANLAB_PROFILE` gives each test student its own settings. In the teacher, sign in as `admin` with an empty password. In each student, enter the channel and the classroom key shown in the teacher's status bar.
+This starts the Vite dev server, the teacher, and for each test student a `lanlab-studentd console` service plus the
+student agent. `LANLAB_PROFILE=n` gives each student its own IPC port and settings; `LANLAB_STUDENTD_DIR` (a per-profile
+temp folder) keeps its service config. In the teacher, sign in as `admin` with an empty password.
 
 Checks:
 
 ```powershell
-cargo test -p labcore
-```
-
-```powershell
-cd frontend; npm test; npm run build
+cargo test --workspace
+cd frontend; npm ci; npm test; npm run build
 ```
 
 `cargo run -p labcore --example fake_teacher -- 1 <KEY>` is a headless fake teacher. It checks discovery, the key handshake, commands and screen thumbnails against a real running student.
 
-## Releases
+## Building installers
 
-Push a tag `v*`, or run the **release** workflow by hand. It builds MSI/NSIS on Windows, DMG on macOS, and DEB/RPM/AppImage on Linux for both apps.
+Targets: Windows NSIS `Setup.exe` (per-machine) and Ubuntu `.deb`, for both apps. After the checks above (frontend built):
+
+```bash
+# the student installer ships the service as a Tauri sidecar named after the target triple
+cargo build --release -p lanlab-studentd
+triple=$(rustc -vV | sed -n 's/^host: //p'); ext=; [ "$OS" = Windows_NT ] && ext=.exe
+cp target/release/lanlab-studentd$ext crates/student/binaries/lanlab-studentd-$triple$ext
+(cd crates/teacher && ../../frontend/node_modules/.bin/tauri build)
+(cd crates/student && ../../frontend/node_modules/.bin/tauri build --config installer/sidecar.conf.json)
+```
+
+Output: `target/release/bundle/nsis/*.exe` and `target/release/bundle/deb/*.deb`. CI (`ci.yml`) runs exactly this on
+every push and PR and keeps the installers as run artifacts for 7 days. Pushing a tag `v*` runs `release.yml`, which
+publishes the four installers as a GitHub release (unsigned until stage 3). Installer scripts live in `crates/*/installer/`.
+
+## Install
+
+- **Windows** (10 22H2 / 11 x64): run `LanLab Teacher_…_x64-setup.exe` or `LanLab Student_…_x64-setup.exe` as administrator.
+  The student installer registers and starts the `LanLabStudent` service (it launches the student window in the
+  signed-in session). Both add inbound Windows Firewall rules for their programs; uninstalling removes service and rules.
+- **Ubuntu** (22.04 / 24.04): `sudo apt install ./LanLab*_amd64.deb`. The student package enables
+  `lanlab-studentd.service`, starts the student window at login (`/etc/xdg/autostart`), and turns off Wayland in GDM
+  (`/etc/gdm3/custom.conf`), so log out and back in once. Both packages open the ports below in ufw if ufw is active.
 
 ## Network
 
@@ -53,7 +75,7 @@ Push a tag `v*`, or run the **release** workflow by hand. It builds MSI/NSIS on 
 | TCP 47813 | Teacher media server (students stream files from it) |
 | UDP 47820 / 47821 | Audio / video multicast `239.77.<channel>.<group>` / `239.78.…` |
 
-Allow these through the firewall on the teacher PC. Both sides prove they know the classroom key (HMAC challenge/response) before any command is accepted. Students on a different channel or with a wrong key are refused.
+The installers open these ports (Windows Firewall program rules, ufw on Ubuntu). Both sides prove they know the classroom key (HMAC challenge/response) before any command is accepted. Students on a different channel or with a wrong key are refused.
 
 ## Known limits
 

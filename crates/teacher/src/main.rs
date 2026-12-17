@@ -3,7 +3,7 @@
 //! commands out to them, serves media over HTTP and runs the audio/video engines.
 //! Almost all classroom logic lives in the React UI; this is the transport.
 
-use labcore::{audio::Audio, auth, net, sys, video::Caster, video::VideoTx, CONTROL_PORT, HTTP_PORT};
+use labcore::{audio::Audio, auth, net, pair, secure, sys, video::Caster, video::VideoTx, CONTROL_PORT, HTTP_PORT};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -31,8 +31,12 @@ struct Conn {
 struct Session {
     channel: u8,
     key: String,
-    teacher: String,
-    course: String,
+}
+
+/// "Add computers" is open: the PIN students type and wrong attempts against it.
+struct Pairing {
+    pin: String,
+    fails: u32,
 }
 
 struct Engines {
@@ -53,6 +57,7 @@ struct St {
     upload_dirs: Mutex<HashMap<String, PathBuf>>,
     uploads: Mutex<HashMap<(String, String), std::fs::File>>,
     beacon: Arc<Mutex<Value>>,
+    pairing: Mutex<Option<Pairing>>,
 }
 
 static CONN_GEN: AtomicU64 = AtomicU64::new(1);
@@ -68,6 +73,31 @@ impl St {
     fn engines(&self) -> Res<&Engines> {
         self.engines.get().ok_or_else(|| "not logged in".into())
     }
+    fn room(&self) -> String {
+        room_name(&self.cfg.lock().unwrap())
+    }
+    fn teacher(&self) -> String {
+        self.cfg.lock().unwrap()["teacher"].as_str().unwrap_or("").to_string()
+    }
+    /// Rebuild the beacon from session + config + pairing state (no-op before login).
+    fn refresh_beacon(&self) {
+        let Some(s) = self.session.lock().unwrap().clone() else { return };
+        let b = {
+            let c = self.cfg.lock().unwrap();
+            net::Beacon {
+                lanlab: 2,
+                ch: s.channel,
+                room: room_name(&c),
+                teacher: c["teacher"].as_str().unwrap_or("").into(),
+                course: c["course"].as_str().unwrap_or("").into(),
+                port: CONTROL_PORT,
+                http: HTTP_PORT,
+                kid: auth::key_id(&s.key),
+                pairing: self.pairing.lock().unwrap().is_some(),
+            }
+        };
+        *self.beacon.lock().unwrap() = serde_json::to_value(b).unwrap_or_default();
+    }
     fn targets(&self, ids: &[String]) -> Vec<Out> {
         let c = self.conns.lock().unwrap();
         if ids.is_empty() {
@@ -78,10 +108,20 @@ impl St {
     }
 }
 
+fn room_name(cfg: &Value) -> String {
+    match cfg["room"].as_str().map(str::trim) {
+        Some(r) if !r.is_empty() => r.into(),
+        _ => default_room(),
+    }
+}
+fn default_room() -> String {
+    format!("Room on {}", sys::hostname())
+}
+
 fn default_cfg() -> Value {
     let salt = auth::random_key(16);
     json!({
-        "salt": salt, "key": auth::random_key(8), "channel": 1, "teacher": "Teacher", "course": "English",
+        "salt": salt, "key": auth::new_classroom_key(), "room": "", "channel": 1, "teacher": "Teacher", "course": "English",
         "accounts": [{"name": "admin", "desc": "Administrator", "hash": auth::hash_password(&salt, ""), "perms": "*", "disabled": false}],
         "settings": {}, "layout": {}, "groups": [], "commands": [], "urls": []
     })
@@ -105,7 +145,10 @@ fn cfg_get(st: State<St>) -> Value {
             x.as_object_mut().map(|o| o.remove("hash"));
         }
     }
-    c.as_object_mut().map(|o| o.remove("salt"));
+    c.as_object_mut().map(|o| {
+        o.remove("salt");
+        o.remove("key");
+    });
     c
 }
 
@@ -115,11 +158,12 @@ fn cfg_set(st: State<St>, patch: Value) -> Res<()> {
     {
         let mut c = st.cfg.lock().unwrap();
         for (k, v) in patch.as_object().ok_or("patch must be an object")? {
-            if !matches!(k.as_str(), "salt" | "accounts") {
+            if !matches!(k.as_str(), "salt" | "accounts" | "key" | "channel") {
                 c[k] = v.clone();
             }
         }
     }
+    st.refresh_beacon();
     st.save()
 }
 
@@ -159,12 +203,9 @@ fn accounts_set(st: State<St>, accounts: Vec<Value>) -> Res<()> {
 }
 
 #[tauri::command]
-async fn login(app: AppHandle, user: String, password: String, course: String, channel: u8, teacher: String) -> Res<Value> {
+async fn login(app: AppHandle, user: String, password: String, course: String, teacher: String) -> Res<Value> {
     let st = app.state::<St>();
-    if channel == 0 {
-        return Err("channel must be 1-255".into());
-    }
-    let (perms, key) = {
+    let (perms, key, last) = {
         let mut c = st.cfg.lock().unwrap();
         let salt = c["salt"].as_str().unwrap_or("").to_string();
         let acc = c["accounts"]
@@ -173,14 +214,19 @@ async fn login(app: AppHandle, user: String, password: String, course: String, c
             .filter(|a| a["hash"].as_str() == Some(&auth::hash_password(&salt, &password)))
             .cloned()
             .ok_or("Wrong user name or password")?;
-        c["channel"] = json!(channel);
         c["course"] = json!(course);
         c["teacher"] = json!(teacher);
-        (acc["perms"].clone(), c["key"].as_str().unwrap_or("").to_string())
+        let last = c["channel"].as_u64().and_then(|n| u8::try_from(n).ok()).filter(|&n| n > 0);
+        (acc["perms"].clone(), c["key"].as_str().unwrap_or("").to_string(), last)
     };
+    // other teachers in this building: take a channel nobody else is using
+    let seen = tauri::async_runtime::spawn_blocking(|| net::listen_beacons(Duration::from_millis(2500))).await.map_err(er)?;
+    let seen: Vec<net::Beacon> = seen.into_iter().map(|(_, b)| b).collect();
+    let channel = net::pick_free_channel(&seen, &auth::key_id(&key), last);
+    st.cfg.lock().unwrap()["channel"] = json!(channel);
     st.save()?;
-    *st.session.lock().unwrap() = Some(Session { channel, key: key.clone(), teacher: teacher.clone(), course: course.clone() });
-    *st.beacon.lock().unwrap() = json!({"lanlab": 1, "ch": channel, "teacher": teacher, "course": course, "port": CONTROL_PORT});
+    *st.session.lock().unwrap() = Some(Session { channel, key });
+    st.refresh_beacon();
     let ip = net::primary_ip();
     if let Some(e) = st.engines.get() {
         e.audio.set_channel(channel);
@@ -206,28 +252,38 @@ async fn login(app: AppHandle, user: String, password: String, course: String, c
         });
         tauri::async_runtime::spawn(http_server(st.shares.clone()));
     }
-    Ok(json!({"perms": perms, "ip": ip.to_string(), "key": key}))
+    Ok(json!({"perms": perms, "ip": ip.to_string(), "channel": channel, "defaultRoom": default_room()}))
 }
 
 // ---------------- student connections ----------------
 
-async fn handle_conn(app: AppHandle, s: tokio::net::TcpStream, peer: SocketAddr) -> anyhow::Result<()> {
+async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketAddr) -> anyhow::Result<()> {
     use anyhow::ensure;
     let to = Duration::from_secs(10);
     s.set_nodelay(true)?;
-    let (mut r, mut w) = s.into_split();
-    let hello = tokio::time::timeout(to, net::read_frame(&mut r)).await??.msg;
+    let hello = tokio::time::timeout(to, net::read_frame(&mut s)).await??.msg;
+    if hello["t"] == "pair_hello" {
+        return pair_conn(&app, s, hello, peer).await;
+    }
     let sess = app.state::<St>().session.lock().unwrap().clone().ok_or_else(|| anyhow::anyhow!("no session"))?;
-    ensure!(hello["t"] == "hello" && hello["ch"].as_u64() == Some(sess.channel as u64), "wrong channel");
+    ensure!(hello["t"] == "hello", "expected hello");
+    // students follow our beacon's channel; an explicit mismatch means a stale client
+    ensure!(hello.get("ch").and_then(Value::as_u64).map_or(true, |c| c == sess.channel as u64), "wrong channel");
+    let (mut r, mut w) = s.into_split();
     let ns = hello["nonce"].as_str().unwrap_or("");
     let nt = auth::nonce();
+    let (teacher, course) = {
+        let c = app.state::<St>().cfg.lock().unwrap().clone();
+        (c["teacher"].clone(), c["course"].clone())
+    };
     let welcome = json!({"t": "welcome", "proof": auth::proof(&sess.key, "T", ns), "nonce": nt,
-        "teacher": sess.teacher, "course": sess.course, "http": HTTP_PORT});
+        "teacher": teacher, "course": course, "http": HTTP_PORT});
     net::write_frame(&mut w, &welcome, &[]).await?;
     let a = tokio::time::timeout(to, net::read_frame(&mut r)).await??.msg;
     ensure!(a["t"] == "auth" && auth::verify(&sess.key, "S", &nt, a["proof"].as_str().unwrap_or("")), "bad classroom key");
     let id: String = hello["mid"].as_str().unwrap_or("").chars().filter(char::is_ascii_alphanumeric).take(32).collect();
     ensure!(!id.is_empty(), "missing machine id");
+    let (mut r, mut w) = secure::SessionKeys::derive(&sess.key, ns, &nt, secure::Role::Teacher).split(r, w);
 
     let (tx, mut rx) = mpsc::channel::<(Value, net::Bin)>(512);
     let gen = CONN_GEN.fetch_add(1, Ordering::Relaxed);
@@ -235,7 +291,7 @@ async fn handle_conn(app: AppHandle, s: tokio::net::TcpStream, peer: SocketAddr)
     st.conns.lock().unwrap().insert(id.clone(), Conn { tx: tx.clone(), gen });
     let writer = tauri::async_runtime::spawn(async move {
         while let Some((m, b)) = rx.recv().await {
-            if net::write_frame(&mut w, &m, &b).await.is_err() {
+            if w.write_frame(&m, &b).await.is_err() {
                 break;
             }
         }
@@ -251,8 +307,19 @@ async fn handle_conn(app: AppHandle, s: tokio::net::TcpStream, peer: SocketAddr)
     info.as_object_mut().map(|o| o.remove("nonce"));
     app.emit("student", json!({"ev": "join", "id": id, "info": info})).ok();
 
-    while let Ok(Ok(f)) = tokio::time::timeout(Duration::from_secs(30), net::read_frame(&mut r)).await {
-        on_student_msg(&app, &id, f);
+    while let Ok(Ok(f)) = tokio::time::timeout(Duration::from_secs(30), r.read_frame()).await {
+        if f.msg["t"] == "info" {
+            // the student's agent (re)connected to its service: fresh user / display name
+            let mut info = f.msg;
+            info.as_object_mut().map(|o| {
+                o.remove("t");
+                o.remove("mid");
+            });
+            info["ip"] = json!(peer.ip().to_string());
+            app.emit("student", json!({"ev": "info", "id": id, "info": info})).ok();
+        } else {
+            on_student_msg(&app, &id, f);
+        }
     }
 
     ping.abort();
@@ -269,6 +336,62 @@ async fn handle_conn(app: AppHandle, s: tokio::net::TcpStream, peer: SocketAddr)
         app.emit("student", json!({"ev": "leave", "id": id})).ok();
     }
     Ok(())
+}
+
+/// First frame was `pair_hello`: PIN pairing while "Add computers" is open.
+async fn pair_conn(app: &AppHandle, mut s: tokio::net::TcpStream, hello: Value, peer: SocketAddr) -> anyhow::Result<()> {
+    let st = app.state::<St>();
+    let pin = st.pairing.lock().unwrap().as_ref().map(|p| p.pin.clone());
+    let sess = st.session.lock().unwrap().clone();
+    let (Some(pin), Some(sess)) = (pin, sess) else {
+        net::write_frame(&mut s, &json!({"t": "pair_result", "ok": false, "error": "pairing is closed"}), &[]).await?;
+        return Ok(());
+    };
+    let offer = pair::PairResult { key: sess.key, room: st.room(), teacher: st.teacher() };
+    match pair::pair_teacher(s, hello, &pin, &offer).await {
+        Ok(mut info) => {
+            if let Some(o) = info.as_object_mut() {
+                o.insert("ip".into(), json!(peer.ip().to_string()));
+            }
+            app.emit("paired", json!({"info": info})).ok();
+            Ok(())
+        }
+        Err(e) => {
+            // 3 failures against one PIN draw a new one (stops guessing)
+            let new_pin = match st.pairing.lock().unwrap().as_mut() {
+                Some(p) if p.pin == pin => {
+                    p.fails += 1;
+                    (p.fails >= 3).then(|| {
+                        p.pin = auth::new_pin();
+                        p.fails = 0;
+                        p.pin.clone()
+                    })
+                }
+                _ => None,
+            };
+            if let Some(pin) = new_pin {
+                app.emit("pairing", json!({"pin": pin})).ok();
+            }
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+fn pairing_open(st: State<St>) -> Res<Value> {
+    if st.session.lock().unwrap().is_none() {
+        return Err("sign in first".into());
+    }
+    let pin = auth::new_pin();
+    *st.pairing.lock().unwrap() = Some(Pairing { pin: pin.clone(), fails: 0 });
+    st.refresh_beacon();
+    Ok(json!({"pin": pin, "room": st.room()}))
+}
+
+#[tauri::command]
+fn pairing_close(st: State<St>) {
+    st.pairing.lock().unwrap().take();
+    st.refresh_beacon();
 }
 
 fn on_student_msg(app: &AppHandle, id: &str, f: net::Frame) {
@@ -625,17 +748,14 @@ async fn open_window(app: AppHandle, o: WinOpts) -> Res<()> {
         w.set_focus().ok();
         return Ok(());
     }
-    let mut b = WebviewWindowBuilder::new(&app, &o.label, WebviewUrl::App(o.url.into()))
+    let b = WebviewWindowBuilder::new(&app, &o.label, WebviewUrl::App(o.url.into()))
         .title(o.title)
         .inner_size(o.width.unwrap_or(1200.0), o.height.unwrap_or(800.0))
         .fullscreen(o.full)
         .always_on_top(o.top)
         .decorations(o.decorations)
-        .center();
-    #[cfg(not(target_os = "macos"))]
-    {
-        b = b.transparent(o.transparent);
-    }
+        .center()
+        .transparent(o.transparent);
     b.build().map_err(er)?;
     Ok(())
 }
@@ -643,7 +763,14 @@ async fn open_window(app: AppHandle, o: WinOpts) -> Res<()> {
 fn main() {
     let cfg_dir = dirs_config().join("LanLabTeacher");
     let cfg_path = cfg_dir.join("teacher.json");
-    let cfg = std::fs::read(&cfg_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(default_cfg);
+    let mut cfg: Value = std::fs::read(&cfg_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(default_cfg);
+    // stage-1 migration: short pre-encryption keys are replaced (students pair again)
+    if cfg["key"].as_str().map_or(true, |k| k.len() < 64) {
+        cfg["key"] = json!(auth::new_classroom_key());
+    }
+    if !cfg["room"].is_string() {
+        cfg["room"] = json!("");
+    }
     let st = St {
         cfg: Mutex::new(cfg),
         cfg_path,
@@ -657,6 +784,7 @@ fn main() {
         upload_dirs: Mutex::default(),
         uploads: Mutex::default(),
         beacon: Arc::new(Mutex::new(json!({}))),
+        pairing: Mutex::default(),
     };
     st.save().ok();
 
@@ -686,7 +814,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             cfg_get, cfg_set, accounts_set, login, send, send_files, audio_routes, audio_devices, audio_input, audio_gain,
             audio_level, rec_start, rec_stop, cast_start, cast_stop, push_frame, share, local_ip, wol, read_text,
-            write_text, write_blob, list_dir, open_path, default_dir, set_upload_dir, screenshot, monitors, open_window
+            write_text, write_blob, list_dir, open_path, default_dir, set_upload_dir, screenshot, monitors, open_window,
+            pairing_open, pairing_close
         ])
         .run(tauri::generate_context!())
         .expect("error while running LanLab Teacher");
@@ -696,9 +825,7 @@ fn main() {
 fn dirs_config() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));

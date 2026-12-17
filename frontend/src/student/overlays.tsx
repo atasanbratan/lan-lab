@@ -122,10 +122,10 @@ function Quiz() {
 
 function RollCall() {
   const r = S.use((s) => s.rollcall);
-  const cfg = S.use((s) => s.cfg);
+  const svc = S.use((s) => s.svc);
   const [name, setName] = useState("");
   const [sid, setSid] = useState("");
-  useEffect(() => setName(cfg?.name ?? ""), [r]);
+  useEffect(() => setName(svc?.name ?? ""), [r]);
   useInterval(() => r && Date.now() - r.at > r.secs * 1000 && set({ rollcall: null }), r ? 1000 : null);
   if (!r) return null;
   return (
@@ -143,7 +143,7 @@ function RollCall() {
 
 function Logon() {
   const on = S.use((s) => s.logon);
-  const [name, setName] = useState(st().cfg?.name ?? "");
+  const [name, setName] = useState(st().svc?.name ?? "");
   const [sid, setSid] = useState("");
   if (!on) return null;
   return (

@@ -1,0 +1,8 @@
+#!/bin/sh
+# LanLab Student .deb prerm: stop the service (upgrade restarts it in postinst), disable it on removal.
+set -e
+if [ -d /run/systemd/system ]; then
+  systemctl stop lanlab-studentd.service || true
+  if [ "$1" = remove ]; then systemctl disable lanlab-studentd.service || true; fi
+fi
+exit 0

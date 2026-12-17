@@ -1,0 +1,37 @@
+#!/bin/sh
+# LanLab Student .deb postinst: start the service, force Xorg logins, open firewall ports.
+set -e
+[ "$1" = configure ] || exit 0
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+  systemctl enable --now lanlab-studentd.service || echo "LanLab: lanlab-studentd did not start, see: journalctl -u lanlab-studentd" >&2
+fi
+
+# Screen capture and input injection need Xorg; GDM defaults to Wayland.
+# Sets WaylandEnable=false right under [daemon], keeping every other line.
+gdm=/etc/gdm3/custom.conf
+if [ -f "$gdm" ]; then
+  tmp=$(mktemp)
+  awk '
+    /^[ \t]*\[/ {
+      sec = ($0 ~ /^[ \t]*\[daemon\][ \t]*$/)
+      print
+      if (sec && !done) { print "WaylandEnable=false"; done = 1 }
+      next
+    }
+    sec && /^[ \t]*WaylandEnable[ \t]*=/ { next }
+    { print }
+    END { if (!done) { print ""; print "[daemon]"; print "WaylandEnable=false" } }
+  ' "$gdm" > "$tmp"
+  if ! cmp -s "$gdm" "$tmp"; then
+    cat "$tmp" > "$gdm"
+    echo "LanLab: Wayland disabled in $gdm. Log out and back in (or reboot) to use LanLab Student."
+  fi
+  rm -f "$tmp"
+fi
+
+if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status | grep -q '^Status: active'; then
+  for p in 47811/udp 47812/tcp 47813/tcp 47820/udp 47821/udp; do ufw allow "$p" >/dev/null || true; done
+fi
+exit 0
