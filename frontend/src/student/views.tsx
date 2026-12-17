@@ -18,7 +18,7 @@ export function Views() {
       case "topic": return <TopicView v={v} />;
       case "study": return <StudyView v={v} />;
       case "oral": return <OralView v={v} />;
-      case "exam": return <ExamView v={v} />;
+      case "exam": return <ExamView key={v.seq} v={v} />;
       default: return <div className="s-empty">Waiting for the teacher…</div>;
     }
   })();

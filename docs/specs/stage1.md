@@ -134,7 +134,7 @@ The service pushes `{"t":"svc_state", state}` (no `_r`) to the agent whenever it
 
 Every other agent frame is forwarded to the teacher unchanged (with its binary part). Every teacher frame is forwarded to
 the agent unchanged, **except**:
-* handled by the service only: `device` (USB/CD policy), `time` (set clock), `power` (shutdown/reboot/logoff),
+* handled by the service only: `set_admin` (student admin password), `device` (USB/CD policy), `time` (set clock), `power` (shutdown/reboot/logoff),
   `power_timeouts`, `update` (stage 3).
 * `command` (remote command): forwarded only if `allowCommands`; otherwise the service answers the teacher
   `{"t":"err","what":"command","error":"disabled on this computer"}`.

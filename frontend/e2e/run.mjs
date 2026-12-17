@@ -157,6 +157,11 @@ async function initPage(ws) {
       ? { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "image/svg+xml" }], body: SVG }
       : { requestId, responseCode: 404, responseHeaders: [{ name: "Content-Type", value: "text/plain" }], body: "" }).catch(() => {});
   });
+  // a JS dialog (alert/confirm from injected markup) would block the page and every later CDP call: dismiss and record it
+  cdp.on("Page.javascriptDialogOpening", ({ type, message }) => {
+    errors.push(`unexpected ${type}() dialog: ${String(message).slice(0, 100)}`);
+    cdp.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => {});
+  });
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
   await cdp.send("Fetch.enable", { patterns: ["http://lab.localhost/*", "http://asset.localhost/*", "http://127.0.0.1:47813/*", "http://192.168.1.10:47813/*"].map((urlPattern) => ({ urlPattern })) });
@@ -344,9 +349,9 @@ const STUDENTS = Array.from({ length: 16 }, (_, i) => {
 });
 
 /** Fresh teacher console: login, 16 students (2 left, 2 hands up), first student selected. */
-async function teacher(size = [1440, 900]) {
+async function teacher(size = [1440, 900], scenario = {}) {
   await viewport(...size);
-  await goto("/teacher.html");
+  await goto("/teacher.html", scenario);
   await waitFor(`${q(".login form button")}`, "login form");
   await click(q(".login form button"));
   await waitFor(`document.querySelector(".app .toolbar") && window.__listening("student") > 0`, "main shell");
@@ -661,6 +666,199 @@ async function main() {
           item(`${p} renders`, false, e.message, await shot(`7 ${p}`));
         }
       }
+    });
+
+    // ---------- audit regressions (stage 3): each item fails if the fixed behaviour comes back ----------
+
+    const alive = `!document.querySelector("[role=alert]") && !!document.querySelector(".app .toolbar")`; // no crash panel, shell still rendered
+    const tool = (title) => `[...document.querySelectorAll(".toolbar .tool")].find((b) => b.title === ${JSON.stringify(title)})`;
+    const btn = (text, scope = "document") => `[...${scope}.querySelectorAll("button")].find((b) => b.textContent.trim() === ${JSON.stringify(text)})`;
+    const menuItem = async (toolTitle, label) => {
+      await click(tool(toolTitle));
+      await waitFor(btn(label, `document.querySelector(".menu")`), `menu item ${label}`);
+      await sleep(150);
+      await click(btn(label, `document.querySelector(".menu")`));
+    };
+    const submits = `window.__calls.filter((c) => c.cmd === "emit" && c.args?.msg?.t === "exam_submit").map((c) => c.args.msg)`;
+
+    await runCase("8 student exam: restart after stop, continue after suspend", async () => {
+      const essay = `document.querySelectorAll(".s-exam textarea")[0]`; // q7 (essay)
+      const subj = `document.querySelectorAll(".s-exam textarea")[1]`; // q8 (subjective)
+      const handIn = btn("Hand in", `document.querySelector(".s-exam")`);
+      const banner = `document.querySelector(".s-exam .s-banner")?.textContent ?? ""`;
+
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      let e0 = errors.length;
+      await emit("cmd", { t: "view", v: "exam", paper: PAPER, title: "Exam 1", endsAt: Date.now() + 600000, minSubmitAt: 0 });
+      await waitFor(`${essay} && !${essay}.disabled`, "first exam editable");
+      await emit("cmd", { t: "exam_stop" });
+      await waitFor(`(${banner}).includes("The exam has ended")`, "first exam ended");
+      const n1 = (await evaluate(submits)).length;
+      item("exam_stop hands in once and locks the paper", n1 === 1 && (await evaluate(`${essay}.disabled`)), `submits ${n1}`);
+
+      await emit("cmd", { t: "view", v: "exam", paper: { ...PAPER, title: "Second exam" }, title: "Exam 2", endsAt: Date.now() + 600000, minSubmitAt: 0 });
+      await waitFor(`document.querySelector(".s-exam .s-title")?.textContent.includes("Exam 2")`, "second exam shown");
+      await sleep(600);
+      const s2 = await evaluate(`({ banner: ${banner}, essay: !${essay}.disabled, value: ${essay}.value, hand: !!${handIn}, submits: ${submits}.length })`);
+      item("second exam after a stop is fresh and editable", !s2.banner.includes("ended") && s2.essay && s2.value === "" && s2.hand && errors.length === e0,
+        JSON.stringify(s2) + (errors.length > e0 ? " uncaught: " + errors.slice(e0).join(" || ") : ""), await shot("8 second exam"));
+      item("second exam is not auto-submitted", s2.submits === n1, `exam_submit calls: ${n1} before, ${s2.submits} after`);
+
+      // suspend → teacher "Continue pending exam" re-sends the exam view with the saved answers
+      e0 = errors.length;
+      await emit("cmd", { t: "exam_suspend", note: "fire drill" });
+      await waitFor(`(${banner}).includes("paused")`, "suspended banner");
+      item("suspend locks the paper", await evaluate(`${essay}.disabled && !${handIn}`));
+      await emit("cmd", { t: "view", v: "exam", paper: { ...PAPER, title: "Second exam" }, title: "Exam 2", endsAt: Date.now() + 300000, minSubmitAt: 0, answers: { q8: "kept answer" } });
+      await sleep(600);
+      const s3 = await evaluate(`({ banner: ${banner}, essay: !!${essay} && !${essay}.disabled, subj: ${subj}?.value, hand: !!${handIn} })`);
+      item("continue after suspend: editable again with saved answers", !s3.banner && s3.essay && s3.subj === "kept answer" && s3.hand && errors.length === e0,
+        JSON.stringify(s3) + (errors.length > e0 ? " uncaught: " + errors.slice(e0).join(" || ") : ""), await shot("8 continued exam"));
+    });
+
+    await runCase("9 class exercise: writing round then choice", async () => {
+      await teacher();
+      await click(tool("Class exercise"));
+      await waitFor(btn("Writing"), "exercise panel");
+      const e0 = errors.length;
+      await click(btn("Writing"));
+      await click(btn("Start exercise"));
+      await waitFor(btn("End and show results"), "round live");
+      for (const id of ["s03", "s04", "s05"]) await emit("msg", { id, msg: { t: "quiz_answer", value: `text answer from ${id}` } });
+      await waitFor(`document.body.textContent.includes("text answer from s05")`, "text answers listed");
+      await click(btn("End and show results"));
+      await waitFor(btn("Start exercise"), "round ended");
+      await click(btn("Choice"));
+      await sleep(500);
+      const ok = await evaluate(`${alive} && !!${btn("Start exercise")} && [...document.querySelectorAll(".btn.on")].some((b) => b.textContent.trim() === "Choice")`);
+      item("switching to choice after a writing round keeps the panel alive", ok && errors.length === e0,
+        errors.slice(e0).join(" || ") || (ok ? "" : "panel gone / crash panel shown"), await shot("9 exercise after switch"));
+
+      // a choice round that receives a non-list value (bad client) must not crash either
+      const e1 = errors.length;
+      await click(btn("Start exercise"));
+      await waitFor(btn("End and show results"), "choice round live");
+      await emit("msg", { id: "s03", msg: { t: "quiz_answer", value: "not a list" } });
+      await emit("msg", { id: "s04", msg: { t: "quiz_answer", value: { x: 1 } } });
+      await emit("msg", { id: "s05", msg: { t: "quiz_answer", value: [1] } });
+      await waitFor(`document.querySelector(".side-panel, .side")?.textContent.includes("Answers 3") || document.body.textContent.includes("Answers 3")`, "3 answers counted");
+      await click(btn("End and show results"));
+      await sleep(400);
+      item("choice round with malformed answers survives", (await evaluate(alive)) && errors.length === e1, errors.slice(e1).join(" || "), await shot("9 exercise malformed"));
+    });
+
+    await runCase("10 malformed student messages don't blank the console", async () => {
+      await teacher();
+      const e0 = errors.length;
+      await emit("msg", { id: "s03", msg: { t: "login", name: {}, sid: {} } });
+      await emit("msg", { id: "s04", msg: { t: "login", name: ["a", "b"] } });
+      await emit("msg", { id: "s05", msg: { t: "chat", text: {} } });
+      await emit("msg", { id: "s06", msg: { t: "chat", text: { nested: [1] } } });
+      await emit("msg", { id: "s07", msg: { t: "chat" } });
+      await emit("msg", { id: "s08", msg: { t: "uploaded", kind: "Submitted", path: {} } });
+      await sleep(600);
+      item("tiles still render after login {name:{}} / chat {text:{}}", (await evaluate(alive)) && (await count(".tile")) === 16 && errors.length === e0,
+        errors.slice(e0).join(" || "), await shot("10 after bad messages"));
+      // the chat log is rendered in the Messages dialog: open it on the student that sent an object
+      await menuItem("Messages", "Send message");
+      await waitFor(`document.querySelector('[role=dialog][aria-label="Messages"]')`, "Messages dialog");
+      const peer = `[...document.querySelectorAll('[role=dialog] .list .item')].find((i) => i.textContent.includes("Student 05"))`;
+      if (await evaluate(`!!${peer}`)) await click(peer);
+      await sleep(400);
+      item("Messages dialog renders an object-valued chat", (await evaluate(`!document.querySelector("[role=alert]") && !!document.querySelector('[role=dialog][aria-label="Messages"]')`)) && errors.length === e0,
+        errors.slice(e0).join(" || "), await shot("10 chat dialog"));
+      await closeAll();
+      await menuItem("Messages", "View submitted files");
+      await sleep(400);
+      item("Submitted files dialog renders an object-valued path", (await evaluate(`!document.querySelector("[role=alert]") && !!document.querySelector('[role=dialog][aria-label="Submitted files"]')`)) && errors.length === e0,
+        errors.slice(e0).join(" || "));
+      await closeAll();
+    });
+
+    await runCase("11 toast cap and chat log cap", async () => {
+      await teacher();
+      await sleep(4000); // let the login-time toasts expire
+      await evaluate(`for (let i = 0; i < 50; i++) window.__emit("msg", { id: "s03", msg: { t: "chat", text: "toast " + i } })`);
+      await waitFor(`window.__toasts.some((t) => t.includes("toast 49"))`, "last chat toast");
+      await sleep(200);
+      const vis = await count(".toasts .toast");
+      item("at most 5 toasts visible after 50 chat messages", vis <= 5 && vis > 0, `${vis} visible`, await shot("11 toasts"));
+
+      await evaluate(`for (let i = 50; i < 260; i++) window.__emit("msg", { id: "s03", msg: { t: "chat", text: "line " + i } })`);
+      await sleep(1000);
+      await menuItem("Messages", "Send message");
+      await waitFor(`document.querySelector('[role=dialog][aria-label="Messages"]')`, "Messages dialog");
+      const peer = `[...document.querySelectorAll('[role=dialog] .list .item')].find((i) => i.textContent.includes("Student 03"))`;
+      await click(peer);
+      await sleep(400);
+      const lines = await evaluate(`[...document.querySelectorAll('[role=dialog] .list.grow > div')].map((d) => d.textContent)`);
+      item("chat log keeps at most 200 lines per student (newest kept)", lines.length === 200 && lines.at(-1) === "line 259" && lines[0] === "line 60",
+        `${lines.length} lines, first "${lines[0]}", last "${lines.at(-1)}"`);
+      // the teacher's own replies count against the same cap
+      await click(`document.querySelector('[role=dialog] form input')`);
+      await cdp.send("Input.insertText", { text: "teacher reply" });
+      await click(btn("Send", `document.querySelector('[role=dialog] form')`));
+      await sleep(400);
+      const after = await evaluate(`[...document.querySelectorAll('[role=dialog] .list.grow > div')].map((d) => d.textContent)`);
+      item("teacher reply keeps the cap", after.length === 200 && after.at(-1) === "teacher reply", `${after.length} lines, last "${after.at(-1)}"`);
+      await closeAll();
+    });
+
+    await runCase("12 printing escapes the paper and sandboxes the frame", async () => {
+      await teacher();
+      const payload = "<img src=x onerror=alert(1)>";
+      const e0 = errors.length;
+      const r = await evaluate(`(async () => {
+        const { printPaper } = await import("/src/shared/print.ts");
+        const before = new Set(document.querySelectorAll("iframe"));
+        printPaper({ title: "T <b>x</b>", questions: [
+          { id: "q1", type: "essay", text: "Q1", score: ${JSON.stringify(payload)}, options: [], answer: [], blanks: [], pairs: [], key: "" },
+          { id: "q2", type: "choice", text: "Q2", score: 1, options: [${JSON.stringify(payload)}], answer: [0], blanks: [], pairs: [], key: "" },
+        ] });
+        const f = [...document.querySelectorAll("iframe")].find((x) => !before.has(x));
+        if (!f) return null;
+        await new Promise((res) => (f.contentDocument?.readyState === "complete" && f.contentDocument.body?.childElementCount ? res() : f.addEventListener("load", res, { once: true }), setTimeout(res, 3000)));
+        const d = f.contentDocument;
+        return { sandbox: f.getAttribute("sandbox"), srcdoc: f.srcdoc, imgs: d ? d.querySelectorAll("img").length : -1, text: d ? d.body.textContent : null };
+      })()`);
+      if (!r) return item("print iframe created", false, "no iframe appended");
+      item("score is escaped in the printed HTML", r.srcdoc.includes("&lt;img src=x onerror=alert(1)&gt;") && !r.srcdoc.includes(payload) && r.imgs === 0 && (r.text ?? "").includes(payload) && errors.length === e0,
+        `imgs in frame: ${r.imgs}; srcdoc has raw payload: ${r.srcdoc.includes(payload)}` + (errors.length > e0 ? "; " + errors.slice(e0).join(" || ") : ""));
+      const tokens = (r.sandbox ?? "").split(/\s+/).filter(Boolean);
+      item("print iframe is sandboxed without allow-scripts", r.sandbox != null && !tokens.includes("allow-scripts"), `sandbox="${r.sandbox}"`);
+    });
+
+    await runCase("13 group teaching relays leader files without opening them", async () => {
+      const groups = [{ name: "Group 1", members: ["s03", "s04", "s05"], leader: "s03", perms: ["files", "message"] }];
+      await teacher([1440, 900], { cfg: { groups } });
+      await menuItem("Group teaching", "Group teaching");
+      await waitFor(btn("Start all groups"), "group teaching panel");
+      await click(btn("Start all groups"));
+      await waitFor(btn("End all groups"), "groups live");
+      const c0 = await evaluate(`window.__calls.length`);
+      await emit("msg", { id: "s03", msg: { t: "uploaded", kind: "Group", path: "C:/Users/s/Downloads/notes.pdf" } });
+      await waitFor(`window.__calls.slice(${c0}).some((c) => c.cmd === "send_files")`, "send_files relay");
+      const sf = await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send_files").map((c) => c.args)`);
+      item("leader upload relayed to members with open:false", sf.length === 1 && sf[0].open === false && JSON.stringify([...sf[0].ids].sort()) === JSON.stringify(["s04", "s05"]) && sf[0].paths?.[0] === "C:/Users/s/Downloads/notes.pdf",
+        JSON.stringify(sf));
+      await click(btn("End all groups"));
+    });
+
+    await runCase("14 submitted files: Show in folder", async () => {
+      await teacher();
+      await emit("msg", { id: "s03", msg: { t: "uploaded", kind: "Submitted", path: "C:/Users/t/Documents/LanLab/Submitted/essay.docx" } });
+      await sleep(300);
+      await menuItem("Messages", "View submitted files");
+      await waitFor(`document.querySelector('[role=dialog][aria-label="Submitted files"] table button')`, "submitted row");
+      const labels = await evaluate(`[...document.querySelectorAll('[role=dialog][aria-label="Submitted files"] table button')].map((b) => b.textContent.trim())`);
+      item('row action is labelled "Show in folder"', labels.length === 1 && labels[0] === "Show in folder", JSON.stringify(labels));
+      const c0 = await evaluate(`window.__calls.length`);
+      await click(`document.querySelector('[role=dialog][aria-label="Submitted files"] table button')`);
+      await sleep(300);
+      const cs = await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "reveal_path" || c.cmd === "open_path")`);
+      item("row action calls reveal_path (not open_path) with the file", cs.length === 1 && cs[0].cmd === "reveal_path" && cs[0].args.path === "C:/Users/t/Documents/LanLab/Submitted/essay.docx", JSON.stringify(cs));
+      await closeAll();
     });
   } finally {
     await cleanup(browserWs);

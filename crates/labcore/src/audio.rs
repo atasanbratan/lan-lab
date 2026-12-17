@@ -24,6 +24,9 @@ const FRAME: usize = 320;
 const HDR: usize = 12;
 const MAX_BUF: usize = RATE as usize / 2;
 const PRIME: usize = 960;
+/// Peers silent this long are dropped; at most MAX_PEERS senders are mixed (spoofed ids cannot grow the map).
+const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_PEERS: usize = 64;
 pub const LOOPBACK: &str = "Local audio (what you hear)";
 
 /// Streaming linear resampler; `step` = input_rate / output_rate.
@@ -139,6 +142,12 @@ impl Inner {
                 continue;
             }
             let mut peers = self.peers.lock().unwrap();
+            if !peers.contains_key(&sender) && peers.len() >= MAX_PEERS {
+                peers.retain(|_, p| p.last.elapsed() < PEER_TIMEOUT);
+                if peers.len() >= MAX_PEERS {
+                    continue;
+                }
+            }
             let p = peers.entry(sender).or_insert_with(|| Peer { buf: VecDeque::new(), primed: false, last: Instant::now() });
             p.last = Instant::now();
             p.buf.extend(buf[HDR..n].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0));
@@ -151,7 +160,7 @@ impl Inner {
         let start = out.len();
         out.resize(start + n, 0.0);
         let mut peers = self.peers.lock().unwrap();
-        peers.retain(|_, p| !p.buf.is_empty() || p.last.elapsed() < Duration::from_secs(3));
+        peers.retain(|_, p| p.last.elapsed() < PEER_TIMEOUT);
         for p in peers.values_mut() {
             if !p.primed && p.buf.len() >= PRIME {
                 p.primed = true;

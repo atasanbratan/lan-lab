@@ -56,13 +56,38 @@ pub fn os_name() -> String {
 
 // ---------- open / run ----------
 
-/// Open a URL, file or folder with the default handler.
+/// Open a URL, file or folder with the default handler (no shell: names may hold `&`, `|`, `^`...).
 pub fn open(target: &str) -> Result<()> {
     #[cfg(windows)]
-    let r = command("cmd", &["/C", "start", "", target]).spawn();
+    return shell_execute(target, None);
     #[cfg(unix)]
-    let r = command("xdg-open", &[target]).spawn();
-    r.map(|_| ()).map_err(|e| anyhow!("open {target}: {e}"))
+    command("xdg-open", &[target]).spawn().map(|_| ()).map_err(|e| anyhow!("open {target}: {e}"))
+}
+
+/// Show a file in its folder: Explorer with the file selected; Linux opens the parent folder.
+pub fn reveal(path: &str) -> Result<()> {
+    #[cfg(windows)]
+    return shell_execute("explorer.exe", Some(&format!("/select,\"{}\"", path.replace('"', ""))));
+    #[cfg(unix)]
+    {
+        let dir = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        command("xdg-open", &[dir.to_string_lossy().as_ref()]).spawn().map(|_| ()).map_err(|e| anyhow!("open {}: {e}", dir.display()))
+    }
+}
+
+#[cfg(windows)]
+fn shell_execute(file: &str, params: Option<&str>) -> Result<()> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, f, p) = (w("open"), w(file), params.map(w));
+    let r = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), f.as_ptr(), p.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()), std::ptr::null(), SW_SHOWNORMAL)
+    };
+    if r as isize <= 32 {
+        bail!("open {file}: error {}", r as isize);
+    }
+    Ok(())
 }
 
 /// Remote command: start a program with arguments, not waiting for it.

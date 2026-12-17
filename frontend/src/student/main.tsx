@@ -4,7 +4,7 @@ import { BookOpen, FileUp, Hand, Headphones, MessageSquare, Mic, RefreshCw, User
 import "../shared/styles.css";
 import "./student.css";
 import { invoke, listen, pickFile, pickSave } from "../shared/tauri";
-import { confirm, Dialog, prompt, Prompts, toast, Toasts, useInterval, Vu } from "../shared/ui";
+import { confirm, Dialog, ErrorBoundary, prompt, Prompts, toast, Toasts, useInterval, Vu } from "../shared/ui";
 import { S, set, showPanel, st, startStudent, toTeacher } from "./state";
 import { Views } from "./views";
 import { Overlays } from "./overlays";
@@ -261,4 +261,4 @@ async function tray(id: string) {
   }
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(<ErrorBoundary><App /></ErrorBoundary>);

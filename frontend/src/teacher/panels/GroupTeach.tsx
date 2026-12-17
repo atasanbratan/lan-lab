@@ -53,11 +53,11 @@ export function GroupTeachPanel() {
       }),
       onStudentMsg("leader_msg", (id, m) => {
         const i = groupOf(id);
-        if (i >= 0 && liveRef.current && perm(i, "message")) send(members(i), { t: "chat", from: displayName(st().students[id]), text: m.text });
+        if (i >= 0 && liveRef.current && perm(i, "message")) send(members(i), { t: "chat", from: displayName(st().students[id]), text: String(m.text ?? "") });
       }),
       onStudentMsg("uploaded", (id, m) => {
         const i = groupOf(id);
-        if (m.kind === "Group" && i >= 0 && liveRef.current && perm(i, "files")) invoke("send_files", { ids: members(i), paths: [m.path], dest: "", open: true });
+        if (m.kind === "Group" && i >= 0 && liveRef.current && perm(i, "files")) invoke("send_files", { ids: members(i), paths: [m.path], dest: "", open: false });
       }),
     ];
     return () => offs.forEach((f) => f());
