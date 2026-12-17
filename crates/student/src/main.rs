@@ -535,8 +535,23 @@ fn window_mode(app: AppHandle, mode: String) -> Res<()> {
             w.hide().map_err(er)?;
         }
         _ => {
+            static WIDE: AtomicBool = AtomicBool::new(false);
             w.set_fullscreen(false).ok();
-            w.set_always_on_top(mode == "top").ok();
+            w.set_always_on_top(mode != "panel").ok();
+            // "window" (a screen or video in a window) gets 70% of the monitor; leaving it restores the 400x600 panel.
+            let wide = mode == "window";
+            if WIDE.swap(wide, Ordering::SeqCst) != wide {
+                let (mw, mh) = match w.current_monitor().ok().flatten() {
+                    Some(m) => {
+                        let s = m.size().to_logical::<f64>(m.scale_factor());
+                        (s.width, s.height)
+                    }
+                    None => (1280.0, 800.0),
+                };
+                let (ww, wh) = if wide { (mw * 0.7, mh * 0.7) } else { (400.0, 600.0) };
+                w.set_size(tauri::LogicalSize::new(ww, wh)).ok();
+                w.center().ok();
+            }
             w.show().map_err(er)?;
             w.unminimize().ok();
             w.set_focus().ok();
