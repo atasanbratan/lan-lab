@@ -1022,6 +1022,21 @@ async function main() {
       item("switching back to English restores English labels", !cyr(en) && /Broadcast/i.test(en), en, await shot("16 back to en"));
       await closeAll();
     });
+
+    await runCase("17 role playing: loading a media file keeps the panel alive", async () => {
+      await teacher();
+      // the file picker (plugin dialog) returns a clip; share is already mocked
+      await evaluate(`(() => { const i = window.__TAURI_INTERNALS__, inv = i.invoke; i.invoke = (cmd, args, o) => cmd === "plugin:dialog|open" ? (window.__calls.push({ cmd, args }), Promise.resolve("C:/Users/t/Videos/clip.mp4")) : inv(cmd, args, o); })()`);
+      await click(tool("Role playing"));
+      const open = `document.querySelector('.player button[title="Open file"]')`;
+      await waitFor(open, "role playing panel");
+      const e0 = errors.length;
+      await click(open);
+      await waitFor(`document.querySelector(".player video") || document.querySelector("[role=alert]")`, "video or crash panel");
+      await sleep(500);
+      item("panel renders the loaded clip (no render loop / crash panel)", (await evaluate(`${alive} && !!document.querySelector(".player video")`)) && errors.length === e0,
+        errors.slice(e0).join(" || "), await shot("17 role playing with clip"));
+    });
   } finally {
     await cleanup(browserWs);
   }

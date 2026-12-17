@@ -33,6 +33,8 @@ type Shares = Arc<Mutex<HashMap<String, PathBuf>>>;
 struct Conn {
     tx: Out,
     gen: u64,
+    /// last `join`/`info` payload, replayed by `students` when the UI reloads
+    info: Value,
 }
 
 #[derive(Clone)]
@@ -378,13 +380,16 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
     let (tx, mut rx) = mpsc::channel::<(Value, net::Bin)>(512);
     let gen = CONN_GEN.fetch_add(1, Ordering::Relaxed);
     let st = app.state::<St>();
+    let mut info = hello.clone();
+    info["ip"] = json!(peer.ip().to_string());
+    info.as_object_mut().map(|o| o.remove("nonce"));
     let max = st.max_students.load(Ordering::Relaxed) as usize;
     let refused = {
         let mut c = st.conns.lock().unwrap();
         // a reconnect replaces its own slot; only a newcomer beyond the limit is refused
         let full = !c.contains_key(&id) && c.len() >= max;
         if !full {
-            c.insert(id.clone(), Conn { tx: tx.clone(), gen });
+            c.insert(id.clone(), Conn { tx: tx.clone(), gen, info: info.clone() });
         }
         full
     };
@@ -419,9 +424,6 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
-    let mut info = hello.clone();
-    info["ip"] = json!(peer.ip().to_string());
-    info.as_object_mut().map(|o| o.remove("nonce"));
     app.emit("student", json!({"ev": "join", "id": id, "info": info})).ok();
     logln!("student {peer} joined ({})", info["os"].as_str().unwrap_or("?"));
 
@@ -434,6 +436,11 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
                 o.remove("mid");
             });
             info["ip"] = json!(peer.ip().to_string());
+            if let Some(c) = st.conns.lock().unwrap().get_mut(&id).filter(|c| c.gen == gen) {
+                if let (Some(all), Some(new)) = (c.info.as_object_mut(), info.as_object()) {
+                    all.extend(new.clone());
+                }
+            }
             app.emit("student", json!({"ev": "info", "id": id, "info": info})).ok();
             if let Some(m) = &media_key {
                 key_tx.try_send((m.clone(), Arc::default())).ok();
@@ -594,6 +601,12 @@ fn receive_upload(app: &AppHandle, id: &str, f: &net::Frame) -> anyhow::Result<(
 }
 
 // ---------------- sending ----------------
+
+/// Students connected now, as `[{id, info}]`: a reloaded UI missed their `join` events.
+#[tauri::command]
+fn students(st: State<St>) -> Vec<Value> {
+    st.conns.lock().unwrap().iter().map(|(id, c)| json!({"id": id, "info": c.info})).collect()
+}
 
 /// `{reached, skipped, warning?}`: a student whose queue is full (or just disconnected) is skipped, not waited for.
 #[tauri::command]
@@ -1162,7 +1175,7 @@ fn main() {
             set_lang, cfg_get, cfg_set, accounts_set, login, send, send_files, audio_routes, audio_devices, audio_input, audio_gain,
             audio_level, rec_start, rec_stop, cast_start, cast_stop, push_frame, share, local_ip, wol, read_text,
             write_text, write_blob, list_dir, open_path, reveal_path, default_dir, set_upload_dir, screenshot, monitors, open_window,
-            pairing_open, pairing_close, nettest, diag_export, license_get, license_load, update_check, update_download,
+            pairing_open, pairing_close, students, nettest, diag_export, license_get, license_load, update_check, update_download,
             update_local
         ])
         .run(tauri::generate_context!())
