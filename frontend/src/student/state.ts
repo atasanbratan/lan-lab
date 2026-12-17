@@ -50,7 +50,7 @@ const FULL_VIEWS = new Set(["lock"]);
 export function windowFor(v: Msg): "full" | "window" | "top" | "panel" | "hidden" {
   if (FULL_VIEWS.has(v.v) || ((v.v === "screen" || v.v === "media") && v.full) || v.v === "exam") return "full";
   if (v.v === "none") return "hidden";
-  if (v.v === "screen" || v.v === "media") return "window"; // a big movable window: the 400px panel is too small to read a screen
+  if (v.v === "screen" || (v.v === "media" && v.video)) return "window"; // a big movable window: the 400px panel is too small to read a screen; audio keeps the panel
   return "top";
 }
 

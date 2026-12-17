@@ -541,16 +541,17 @@ fn window_mode(app: AppHandle, mode: String) -> Res<()> {
             // "window" (a screen or video in a window) gets 70% of the monitor; leaving it restores the 400x600 panel.
             let wide = mode == "window";
             if WIDE.swap(wide, Ordering::SeqCst) != wide {
-                let (mw, mh) = match w.current_monitor().ok().flatten() {
+                let ((mx, my), (mw, mh)) = match w.current_monitor().ok().flatten() {
                     Some(m) => {
-                        let s = m.size().to_logical::<f64>(m.scale_factor());
-                        (s.width, s.height)
+                        let (p, s) = (m.position().to_logical::<f64>(m.scale_factor()), m.size().to_logical::<f64>(m.scale_factor()));
+                        ((p.x, p.y), (s.width, s.height))
                     }
-                    None => (1280.0, 800.0),
+                    None => ((0.0, 0.0), (1280.0, 800.0)),
                 };
                 let (ww, wh) = if wide { (mw * 0.7, mh * 0.7) } else { (400.0, 600.0) };
                 w.set_size(tauri::LogicalSize::new(ww, wh)).ok();
-                w.center().ok();
+                // not center(): on X11 it runs before the resize lands and centres the old size
+                w.set_position(tauri::LogicalPosition::new(mx + (mw - ww) / 2.0, my + (mh - wh) / 2.0)).ok();
             }
             w.show().map_err(er)?;
             w.unminimize().ok();

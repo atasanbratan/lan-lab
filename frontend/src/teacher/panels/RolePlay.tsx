@@ -15,11 +15,15 @@ export function RolePlayPanel() {
   const students = S.use((s) => s.students);
   const sync = useMediaSync(onlineIds, playing, () => ({ muted: acting }));
   useEffect(() => set({ tags: Object.fromEntries(actors.map((id, i) => [id, "R" + (i + 1)])) }), [actors]);
+  const endActing = () => {
+    setActing(false);
+    setVoice({ kind: "none" });
+    if (acting) send(actors, { t: "status", banner: "" }); // else "Your turn" stays on the actors' screens
+  };
   const stopAll = () => {
     setPlaying(false);
-    setActing(false);
+    endActing();
     send("all", { t: "view", v: "none" });
-    setVoice({ kind: "none" });
   };
   useEffect(() => {
     window.addEventListener("lanlab-stop", stopAll);
@@ -31,11 +35,7 @@ export function RolePlayPanel() {
     setPlaying(true);
   };
   const act = () => {
-    if (acting) {
-      setActing(false);
-      setVoice({ kind: "none" });
-      return;
-    }
+    if (acting) return endActing();
     const ids = targets(true).length ? targets(true) : actors;
     if (!ids.length) return toast(t("rpl.selActors"), true);
     setActors(ids);
