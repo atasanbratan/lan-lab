@@ -1414,6 +1414,159 @@ async function main() {
       }
       await shot("30 ru student screen title");
     });
+
+    // regressions: Exam begins without a question file started recording in silence; default texts went in the teacher's
+    // language; a test record during an exam reused the exam's recorder ("Recording…" of the exam, nothing uploaded)
+    await runCase("31 oral exam: no-file guard, texts in the student's language, a test record gets its own recorder", async () => {
+      const RU = JSON.parse(readFileSync(join(FRONT, "src/locales/ru.json"), "utf8"));
+      const orals = (c0) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && c.args.msg?.v === "oral").map((c) => c.args.msg)`);
+      const dlg = `document.querySelector("[role=dialog]")`;
+      // --- teacher (English)
+      await teacher();
+      await click(tool("Oral Exam"));
+      await waitFor(btn("Exam begins", dlg), "Oral Exam dialog");
+      let c0 = await evaluate(`window.__calls.length`);
+      const t0 = await evaluate(`window.__toasts.length`);
+      await click(btn("Exam begins", dlg)); // source "Media file", no file picked
+      await sleep(400);
+      const warn = await evaluate(`window.__toasts.slice(${t0})`);
+      item('"Exam begins" with no media file shows the pick-a-file toast', warn.some((x) => x.startsWith("(error) Choose the question's media file first")), JSON.stringify(warn));
+      item("…and sends no oral view", (await orals(c0)).length === 0, JSON.stringify(await orals(c0)));
+      item("…and stays ready to begin", await evaluate(`!!${btn("Exam begins", dlg)}`));
+      c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Test record", dlg));
+      await sleep(300);
+      const [test] = await orals(c0);
+      await click(`[...${dlg}.querySelectorAll("label.check")].find((l) => l.textContent.includes("Teacher's voice")).querySelector("input")`);
+      c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Exam begins", dlg));
+      await waitFor(btn("End and collect", dlg), "exam live");
+      const [exam] = await orals(c0);
+      await click(btn("End and collect", dlg));
+      await waitFor(btn("Exam begins", dlg), "exam ended");
+      await evaluate(`(() => { const ta = [...${dlg}.querySelectorAll("textarea")][0], set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+        set.call(ta, "Describe your favourite hobby."); ta.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+      c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Exam begins", dlg));
+      await waitFor(btn("End and collect", dlg), "second exam live");
+      const [custom] = await orals(c0);
+      await click(btn("End and collect", dlg));
+      item("teacher sent the test, default exam and custom exam views", !!(test && exam && custom), JSON.stringify({ test, exam, custom }));
+      if (!(test && exam && custom)) return;
+      // --- the same views on a student whose UI is Russian
+      const fresh = async () => {
+        await viewport(1024, 700);
+        await goto("/student.html", { svc: "paired", lang: "ru-RU" });
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      };
+      const card = `document.querySelector(".s-oral .s-card")?.innerText ?? ""`;
+      const show = async (msg) => (await fresh(), await emit("cmd", msg), await waitFor(`document.querySelector(".s-oral")`, "oral view"), await sleep(200), evaluate(card));
+      let txt = await show(test);
+      item("ru student, test record: Russian tip and sentence", txt.includes(RU["oe.testTip"]) && txt.includes(RU["oe.sentenceDefault"]), txt);
+      txt = await show(exam);
+      item("ru student, exam with the default tip: Russian tip", txt.includes(RU["oe.tipDefault"]), txt);
+      txt = await show(custom);
+      item("ru student, exam with a custom tip: shown as typed", txt.includes("Describe your favourite hobby."), txt);
+      // the exam is recording; then the teacher sends a test record
+      await fresh();
+      c0 = await evaluate(`window.__calls.length`);
+      await emit("cmd", exam);
+      await waitFor(`document.querySelector(".s-oral") && document.querySelector(".s-oral").innerText.includes(${JSON.stringify(RU["sv.recording"])})`, "exam recording");
+      item("exam view starts recording (rec_start)", (await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "rec_start").length`)) === 1);
+      await emit("cmd", test);
+      await waitFor(`document.querySelector(".s-oral")?.innerText.includes(${JSON.stringify(RU["sv.micTest"])})`, "mic test view");
+      await sleep(300);
+      const s = await evaluate(`(() => { const o = document.querySelector(".s-oral"); return { recording: o.innerText.includes(${JSON.stringify(RU["sv.recording"])}), record: [...o.querySelectorAll("button")].some((b) => b.textContent.trim() === ${JSON.stringify(RU["rp.record"])}) }; })()`);
+      item("a test record during the exam shows its own Record button, not the exam's Recording…", s.record && !s.recording, JSON.stringify(s), await shot("31 ru test record after exam"));
+    });
+
+    // regression: media urls carried the teacher's default-route address (login ip 192.168.1.10 in the mock), unreachable
+    // from a student on the teacher's other network; now they are paths the student resolves against the teacher it reached
+    await runCase("32 media urls are paths the student resolves against its own teacher address", async () => {
+      const isPath = (u) => typeof u === "string" && u.startsWith("/f/") && !/^[a-z]+:|\/\//i.test(u);
+      const sent = (c0, f) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && (${f})(c.args.msg)).map((c) => c.args.msg)`);
+      const dlg = `document.querySelector("[role=dialog]")`;
+      await teacher(); // s03 selected
+      await evaluate(pickClip);
+      // oral exam with a question file
+      await click(tool("Oral Exam"));
+      await waitFor(btn("Exam begins", dlg), "Oral Exam dialog");
+      await click(`${dlg}.querySelector('.player button[title="Open"]')`);
+      await sleep(400);
+      let c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Exam begins", dlg));
+      await waitFor(btn("End and collect", dlg), "exam live");
+      const [oral] = await sent(c0, `(m) => m.v === "oral"`);
+      await click(btn("End and collect", dlg));
+      await closeAll();
+      item("oral exam question url is a bare /f/ path", isPath(oral?.url), JSON.stringify(oral?.url));
+      // self-learning materials
+      await click(tool("Self-learning"));
+      await waitFor(btn("Add materials", dlg), "Self-learning dialog");
+      await click(btn("Add materials", dlg));
+      await waitFor(`${dlg}.textContent.includes("clip.mp4")`, "material added");
+      c0 = await evaluate(`window.__calls.length`);
+      await click(`[...${dlg}.querySelectorAll("button")].find((b) => /^Start for/.test(b.textContent.trim()))`);
+      await sleep(400);
+      const [study] = await sent(c0, `(m) => m.v === "study"`);
+      await closeAll();
+      item("self-learning item url is a bare /f/ path", isPath(study?.items?.[0]?.url), JSON.stringify(study?.items));
+      // media to a group (Multi Broadcast uses the same studentSrc as video/media)
+      await click(tool("Multi Broadcast"));
+      const card = `document.querySelectorAll(".side-body .card")[0]`;
+      await waitFor(btn("Browse", card), "multi broadcast panel");
+      await click(btn("Browse", card));
+      await waitFor(`${card}.textContent.includes("clip.mp4")`, "group file");
+      await click(btn("Specify students", card));
+      c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Start broadcasting"));
+      await waitFor(btn("Stop broadcasting"), "live");
+      const [media] = await sent(c0, `(m) => m.v === "media"`);
+      await click(btn("Stop broadcasting"));
+      item("media view url is a bare /f/ path", isPath(media?.url), JSON.stringify(media?.url));
+      // the student (connected to teacher 127.0.0.1:47813 in the mock) builds the full address itself
+      const HOST = "http://127.0.0.1:47813/f/";
+      if (media) {
+        await student("paired");
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        await emit("cmd", media);
+        await waitFor(`document.querySelector(".s-media video")`, "student media view");
+        const src = await evaluate(`document.querySelector(".s-media video").src`);
+        item("student plays the media from its own teacher address", src.startsWith(HOST), src);
+      }
+      if (oral) {
+        await student("paired");
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        await evaluate(`(() => { const A = window.Audio; window.__audio = []; window.Audio = function (u) { window.__audio.push(u); return new A(u); }; })()`);
+        await emit("cmd", oral);
+        await waitFor(`window.__audio.length`, "question audio");
+        const src = await evaluate(`window.__audio[0]`);
+        item("student plays the oral question from its own teacher address", src.startsWith(HOST), src);
+      }
+    });
+
+    // regression: a question audio that could not load left the student on the oral view without ever recording
+    await runCase("33 oral exam: a question that fails to load still starts the recording, once", async () => {
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      // a source that cannot play: an error event and no ended event; play() itself never settles (like a stalled load)
+      await evaluate(`(() => { const A = window.Audio; window.Audio = function (u) { const a = new A(); a.play = () => new Promise(() => {}); setTimeout(() => a.dispatchEvent(new Event("error")), 300); return a; }; })()`);
+      const c0 = await evaluate(`window.__calls.length`);
+      await emit("cmd", { t: "view", v: "oral", id: 7, url: "/f/t/missing.mp3", secs: 60 });
+      await waitFor(`document.querySelector(".s-oral")`, "oral view");
+      await sleep(1500);
+      const n = await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "rec_start").length`);
+      item("recording starts after the load error", n >= 1, `${n} rec_start`);
+      item("…exactly once", n === 1, `${n} rec_start`, await shot("33 oral after load error"));
+      // a real failing url too: the browser's own error plus play() rejecting must still give one recording
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      const c1 = await evaluate(`window.__calls.length`);
+      await emit("cmd", { t: "view", v: "oral", id: 8, url: "/f/t/missing.mp3", secs: 60 });
+      await sleep(1500);
+      const m = await evaluate(`window.__calls.slice(${c1}).filter((c) => c.cmd === "rec_start").length`);
+      item("a real 404 question: one rec_start (error and play() rejection don't both record)", m === 1, `${m} rec_start`);
+    });
   } finally {
     await cleanup(browserWs);
   }

@@ -529,6 +529,8 @@
   "oe.teacherVoice": "Teacher's voice (broadcast)",
   "oe.saveTo": "Save answers to",
   "oe.tip": "Tip text shown to students",
+  "oe.pickFile": "Choose the question's media file first (folder button above the player), or pick “Teacher's voice”.",
+  "oe.help": "1. Test record: students read a sentence and hear themselves, to check the microphone.\n2. Choose the question: a media file (folder button on the player) or your own voice.\n3. Exam begins: students hear the question, then their answer is recorded. They press “Hand in now”, or it stops by the timer or when you press “End and collect”.\n4. Answers appear on the left — click one to listen.",
   "oe.sentence": "Test record sentence",
   "st2.addFirst": "Add materials first",
   "sl.started_one": "Self-learning started on {count} computer",

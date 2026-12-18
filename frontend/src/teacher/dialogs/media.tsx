@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Ear, FolderOpen, Mic, Play, Square } from "lucide-react";
 import { baseName, convertFileSrc, invoke, isVideo, pickDir, pickFiles } from "../../shared/tauri";
 import { Dialog, MediaPlayer, RecordingPlayer, toast, toastErr } from "../../shared/ui";
-import { closeDialog, displayName, lanUrl, onlineIds, S, send, setVoice, share, st, targets } from "../state";
+import { closeDialog, displayName, onlineIds, S, send, setVoice, share, st, targets } from "../state";
 import { onStudentMsg } from "../hub";
 import { chooseMedia, MediaFile, studentSrc, teacherSrc, useMediaSync } from "../panels/media";
 import { t } from "../../shared/i18n";
@@ -119,10 +119,13 @@ export function OralExamDialog() {
     invoke<string>("default_dir", { kind: "OralExam" }).then((d) => setDir((x) => x || d));
     return onStudentMsg("uploaded", (id, m) => m.kind === "Oral" && setRes((r) => ({ ...r, [id]: m.path })));
   }, []);
+  // default texts go as nothing, so each student reads them in its own language
+  const own = (v: string, key: string) => (v === t(key) ? undefined : v);
   const begin = async () => {
+    if (source === "file" && !file) return toast(t("oe.pickFile"), true);
     await invoke("set_upload_dir", { kind: "Oral", dir });
     setRes({});
-    send(onlineIds(), { t: "view", v: "oral", tip, url: source === "file" && file ? studentSrc(file) : "", secs: minutes * 60 });
+    send(onlineIds(), { t: "view", v: "oral", id: Date.now(), tip: own(tip, "oe.tipDefault"), url: source === "file" && file ? studentSrc(file) : "", secs: minutes * 60 });
     if (source === "device") setVoice({ kind: "broadcast" });
     setLive(true);
   };
@@ -134,11 +137,12 @@ export function OralExamDialog() {
   return (
     <Dialog title={t("tool.oralExam")} onClose={() => { if (live) end(); closeDialog(); }} width={860} height="82vh"
       footer={<>
-        <button className="btn ghost" disabled={live} onClick={() => send(onlineIds(), { t: "view", v: "oral", test: true, tip: t("oe.testTip"), sentence })}><Mic size={14} />{t("oe.testRec")}</button>
+        <button className="btn ghost" disabled={live} onClick={() => send(onlineIds(), { t: "view", v: "oral", id: Date.now(), test: true, sentence: own(sentence, "oe.sentenceDefault") })}><Mic size={14} />{t("oe.testRec")}</button>
         <span className="spacer" />
         {live ? <button className="btn danger" onClick={end}><Square size={14} />{t("oe.endCollect")}</button> : <button className="btn" onClick={begin}><Play size={14} />{t("oe.begin")}</button>}
         <button className="btn ghost" onClick={() => invoke("open_path", { path: dir }).catch(toastErr)}><FolderOpen size={14} />{t("oe.openResults")}</button>
       </>}>
+      <div className="muted small" style={{ whiteSpace: "pre-line" }}>{t("oe.help")}</div>
       <div className="row" style={{ alignItems: "stretch", flex: 1, minHeight: 0 }}>
         <div className="col" style={{ width: 240 }}>
           <b>{t("oe.resultAll")}</b>
@@ -175,7 +179,7 @@ export function StudyDialog() {
   const start = async () => {
     if (!items.length) return toast(t("st2.addFirst"), true);
     try {
-      const shared = await Promise.all(items.map(async (x) => ({ name: x.name, url: lanUrl(await share(x.path)) })));
+      const shared = await Promise.all(items.map(async (x) => ({ name: x.name, url: await share(x.path) })));
       send(targets(), { t: "view", v: "study", items: shared });
       toast(t("sl.started", { count: targets().length }));
       closeDialog();

@@ -187,9 +187,6 @@ export function openDialog(id: string, props?: any) {
 export const closeDialog = () => set({ dialog: null });
 
 /** Student URL for a teacher media-server path. */
-export function lanUrl(path: string) {
-  return `http://${st().session?.ip ?? "127.0.0.1"}:47813${path}`;
-}
 export const localUrl = (path: string) => `http://127.0.0.1:47813${path}`;
 
 export async function share(path: string): Promise<string> {

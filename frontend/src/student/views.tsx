@@ -18,7 +18,7 @@ export function Views() {
       case "compare": return <PracticeView v={v} compare />;
       case "topic": return <TopicView v={v} />;
       case "study": return <StudyView v={v} />;
-      case "oral": return <OralView v={v} />;
+      case "oral": return <OralView key={String(v.id)} v={v} />;
       case "exam": return <ExamView key={v.seq} v={v} />;
       default: return <div className="s-empty">{t("sp.waiting")}</div>;
     }
@@ -272,13 +272,17 @@ function OralView({ v }: { v: Msg }) {
   useEffect(() => {
     if (v.test || started.current) return;
     started.current = true;
+    let once = false;
     const go = () => {
+      if (once) return;
+      once = true;
       r.start("oral-exam");
       if (v.secs) setLeft(v.secs);
     };
     if (v.url) {
       const a = new Audio(abs(v.url));
-      a.onended = go;
+      // a question that cannot load must not leave the student waiting for ever
+      a.onended = a.onerror = go;
       a.play().catch(go);
     } else go();
   }, []);
@@ -292,7 +296,7 @@ function OralView({ v }: { v: Msg }) {
   return (
     <div className="s-oral">
       <Title>{v.test ? t("sv.micTest") : t("tool.oralExam")}</Title>
-      <div className="s-card col"><div style={{ whiteSpace: "pre-wrap" }}>{v.tip}</div>{v.sentence && <b style={{ fontSize: 18 }}>{v.sentence}</b>}</div>
+      <div className="s-card col"><div style={{ whiteSpace: "pre-wrap" }}>{v.tip ?? t(v.test ? "oe.testTip" : "oe.tipDefault")}</div>{v.test && <b style={{ fontSize: 18 }}>{v.sentence ?? t("oe.sentenceDefault")}</b>}</div>
       {r.rec && <div className="s-card col"><div className="row"><Circle size={14} color="#ef4444" fill="#ef4444" /><b>{t("sv.recording")}</b>{left != null && <span className="time">{fmtTime(Math.max(0, left))}</span>}</div><Vu level={r.level} /></div>}
       {v.test ? (
         <div className="row">

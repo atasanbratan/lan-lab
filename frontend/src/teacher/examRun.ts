@@ -5,7 +5,7 @@ import { invoke, pickSave } from "../shared/tauri";
 import { esc } from "../shared/print";
 export { printPaper } from "../shared/print";
 import { toast, toastErr } from "../shared/ui";
-import { displayName, lanUrl, onlineIds, patchStudent, send, share, st } from "./state";
+import { displayName, onlineIds, patchStudent, send, share, st } from "./state";
 import { onStudentMsg } from "./hub";
 import { MediaFile } from "./panels/media";
 import { t } from "../shared/i18n";
@@ -35,7 +35,7 @@ export async function loadExamFile(path: string): Promise<Exam> {
   return e as Exam;
 }
 
-const shareFn = (p: string) => share(p).then(lanUrl);
+const shareFn = share;
 
 /** Assign students to slots: explicit picks first, everyone else gets paper A (or the first loaded). */
 function assignment(): Record<string, number> {
@@ -65,7 +65,7 @@ export async function beginExam(resume?: { answers: Record<string, Answers>; rem
   ER.set({ status: "running", startedAt: now, endsAt, assigned, subs: resume ? s.subs : {}, title: s.slots.find((x) => x.exam)!.exam!.title });
   clearTimers();
   if (s.media) {
-    const url = lanUrl(s.media.file.url);
+    const url = s.media.file.url;
     timers.push(window.setTimeout(() => send(Object.keys(assigned), { t: "exam_media", url }), s.media.at * 60000));
   }
   if (endsAt) timers.push(window.setTimeout(() => stopExam(), endsAt - now + 1500));
