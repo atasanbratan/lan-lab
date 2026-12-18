@@ -577,6 +577,13 @@ fn on_student_msg(app: &AppHandle, id: &str, f: net::Frame) {
     }
 }
 
+/// Folder for a student's uploads: the teacher's own name for the PC first (imaged classroom PCs
+/// often share one host name), else the student's claim; the connection id keeps classmates apart.
+fn upload_folder(nick: &Value, who: &Value, id: &str) -> String {
+    let name = nick.as_str().filter(|n| !n.trim().is_empty()).or(who.as_str()).unwrap_or(id);
+    format!("{} [{}]", sys::safe_name(name), sys::safe_name(id))
+}
+
 /// A file from a student (submitted file, oral exam recording, oral answer...).
 fn receive_upload(app: &AppHandle, id: &str, f: &net::Frame) -> anyhow::Result<()> {
     use std::io::Write;
@@ -584,8 +591,7 @@ fn receive_upload(app: &AppHandle, id: &str, f: &net::Frame) -> anyhow::Result<(
     let m = &f.msg;
     let kind = sys::safe_name(m["kind"].as_str().unwrap_or("Submitted"));
     let dir = st.upload_dirs.lock().unwrap().get(&kind).cloned().unwrap_or_else(|| docs_dir(&kind));
-    // the display name is the student's claim; the connection id keeps classmates' folders apart
-    let who = format!("{} [{}]", sys::safe_name(m["who"].as_str().unwrap_or(id)), sys::safe_name(id));
+    let who = upload_folder(&st.cfg.lock().unwrap()["layout"][id]["nick"], &m["who"], id);
     let key = (id.to_string(), m["tid"].as_str().unwrap_or("").to_string());
     let mut ups = st.uploads.lock().unwrap();
     if m["off"].as_u64() == Some(0) {
@@ -1206,3 +1212,6 @@ fn dirs_config() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
     base.unwrap_or_else(std::env::temp_dir)
 }
+
+#[cfg(test)]
+mod tests;
