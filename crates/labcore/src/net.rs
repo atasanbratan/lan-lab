@@ -128,6 +128,11 @@ pub fn mcast_socket(port: u16, iface: Ipv4Addr) -> std::io::Result<UdpSocket> {
     Ok(s.into())
 }
 
+/// Send this socket's multicast out of the interface with address `ip`.
+pub fn set_send_iface(s: &UdpSocket, ip: Ipv4Addr) {
+    socket2::SockRef::from(s).set_multicast_if_v4(&ip).ok();
+}
+
 pub fn join_group(s: &UdpSocket, group: Ipv4Addr) {
     let mut ok = false;
     for (ip, _) in lan_ipv4s() {
@@ -302,6 +307,14 @@ impl MediaKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Multicast leaves through the interface the teacher picked, not the default route's (loopback: any PC has it).
+    #[test]
+    fn set_send_iface_sets_multicast_if() {
+        let s = mcast_socket(0, Ipv4Addr::UNSPECIFIED).unwrap();
+        set_send_iface(&s, Ipv4Addr::LOCALHOST);
+        assert_eq!(socket2::SockRef::from(&s).multicast_if_v4().unwrap(), Ipv4Addr::LOCALHOST);
+    }
 
     #[test]
     fn media_key_seal_open() {

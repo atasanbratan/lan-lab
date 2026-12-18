@@ -155,7 +155,7 @@ export async function startScreen(full = true) {
   await invoke("cast_start", { group: G.CLASS, fps: s.castFps ?? 6, maxW: s.castWidth ?? 1600, quality: s.castQuality ?? 60, monitor: s.castMonitor ?? 0 }).catch(toastErr);
   const ids = targets();
   await send(ids, { t: "video", groups: [G.CLASS] });
-  await send(ids, { t: "view", v: "screen", g: G.CLASS, full: s.castWindowed ? false : full, lock: !!s.castLockInput, title: t("hub.teacherScreen") });
+  await send(ids, { t: "view", v: "screen", g: G.CLASS, full: s.castWindowed ? false : full, lock: !!s.castLockInput });
   if (s.castLockInput) await send(ids, { t: "lock_input", kb: true, mouse: true });
   set({ cast: "screen" });
   if (s.castWithVoice) setVoice({ kind: "broadcast" });

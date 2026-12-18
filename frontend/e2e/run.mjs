@@ -1369,6 +1369,51 @@ async function main() {
       const logon = await fields("Sign in");
       item("the sign-in form is prefilled too", JSON.stringify(logon) === '["Anna Petrova","42"]', JSON.stringify(logon), await shot("29 sign-in prefilled"));
     });
+
+    // regression: the camera's view title was sent already translated, so a Russian student read "Teacher's camera"
+    await runCase("30 teacher in English, student in Russian: camera and screen titles in Russian", async () => {
+      const RU = JSON.parse(readFileSync(join(FRONT, "src/locales/ru.json"), "utf8"));
+      const views = (c0) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && c.args.msg?.t === "view" && c.args.msg.v === "screen").map((c) => ({ ids: c.args.ids, msg: c.args.msg }))`);
+      // --- teacher (English)
+      await teacher(); // s03 selected
+      let c0 = await evaluate(`window.__calls.length`);
+      await click(tool("Camera broadcast"));
+      await waitFor(`${tool("Camera broadcast")}.classList.contains("on")`, "camera on");
+      await sleep(300);
+      const [cam] = await views(c0);
+      // a student that rejoins during the camera cast gets the camera view again
+      c0 = await evaluate(`window.__calls.length`);
+      await emit("student", { ev: "leave", id: "s05" });
+      await sleep(200);
+      await emit("student", { ev: "join", ...STUDENTS[4] });
+      await sleep(500);
+      const rejoin = (await views(c0)).find((v) => JSON.stringify(v.ids) === '["s05"]');
+      await click(tool("Camera broadcast"));
+      await waitFor(`!${tool("Camera broadcast")}.classList.contains("on")`, "camera off");
+      c0 = await evaluate(`window.__calls.length`);
+      await click(tool("Screen Broadcast"));
+      await sleep(1500);
+      const [scr] = await views(c0);
+      if (scr) await click(tool("Stop"));
+      item("teacher sent the camera, rejoin and screen views", !!(cam && rejoin && scr), JSON.stringify({ cam: cam?.msg, rejoin: rejoin?.msg, scr: scr?.msg }));
+      item("a rejoining student gets the camera windowed, not full screen", rejoin?.msg.full === false, JSON.stringify(rejoin?.msg));
+      // --- the same views on a student whose UI is Russian
+      const title = async (msg) => {
+        await viewport(1024, 700);
+        await goto("/student.html", { svc: "paired", lang: "ru-RU" });
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        await emit("cmd", msg);
+        await waitFor(`document.querySelector(".s-screen")`, "screen view");
+        await sleep(200);
+        return evaluate(`document.querySelector(".s-title")?.textContent ?? "(no title)"`);
+      };
+      for (const [label, v, want] of [["camera", cam, RU["cam.title"]], ["camera after rejoin", rejoin, RU["cam.title"]], ["screen broadcast", scr, RU["hub.teacherScreen"]]]) {
+        if (!v) continue;
+        const got = await title({ ...v.msg, full: false }); // the screen cast goes full screen by default: show it windowed to see its title
+        item(`ru student, ${label}: title "${want}"`, got === want, got);
+      }
+      await shot("30 ru student screen title");
+    });
   } finally {
     await cleanup(browserWs);
   }

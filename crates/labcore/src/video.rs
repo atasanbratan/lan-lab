@@ -41,6 +41,10 @@ impl VideoTx {
         self.channel.store(ch, Ordering::Relaxed);
     }
 
+    pub fn set_iface(&self, ip: Ipv4Addr) {
+        crate::net::set_send_iface(&self.sock, ip);
+    }
+
     pub fn send(&self, group: u8, jpeg: &[u8]) {
         let ch = self.channel.load(Ordering::Relaxed);
         let id = self.frame.fetch_add(1, Ordering::Relaxed);

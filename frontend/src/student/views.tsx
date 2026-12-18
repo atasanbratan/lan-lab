@@ -45,7 +45,7 @@ function ScreenView({ v }: { v: Msg }) {
   }, [v.g]);
   return (
     <div className="s-screen">
-      {!v.full && <Title>{v.title ?? t("hub.teacherScreen")}</Title>}
+      {!v.full && <Title>{v.titleKey ? t(v.titleKey) : v.title ?? t("hub.teacherScreen")}</Title>}
       <div className="img">{ts ? <img alt="" src={labUrl(`frame/${v.g}?${ts}`)} /> : <span>{t("sv.waitPic")}</span>}</div>
     </div>
   );

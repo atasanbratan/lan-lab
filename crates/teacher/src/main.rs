@@ -93,6 +93,8 @@ struct St {
 }
 
 static CONN_GEN: AtomicU64 = AtomicU64::new(1);
+/// Our address on the network the students connect over: the default route can be another card (VPN, second NIC).
+static LAN_IP: Mutex<Option<std::net::Ipv4Addr>> = Mutex::new(None);
 
 impl St {
     fn save(&self) -> Res<()> {
@@ -373,6 +375,14 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
     net::write_frame(&mut w, &welcome, &[]).await?;
     let a = tokio::time::timeout(to, net::read_frame(&mut r)).await??.msg;
     ensure!(a["t"] == "auth" && auth::verify(&sess.key, "S", &nt, a["proof"].as_str().unwrap_or("")), "bad classroom key");
+    // shortcut: students on two networks at once get media only on the last one's card; send per card if a school needs it
+    if let (Ok(SocketAddr::V4(l)), Ok(e)) = (r.as_ref().local_addr(), app.state::<St>().engines()) {
+        if !l.ip().is_loopback() && LAN_IP.lock().unwrap().replace(*l.ip()) != Some(*l.ip()) {
+            logln!("media goes out via {}", l.ip());
+            e.audio.set_iface(*l.ip());
+            e.vtx.set_iface(*l.ip());
+        }
+    }
     let id: String = hello["mid"].as_str().unwrap_or("").chars().filter(char::is_ascii_alphanumeric).take(32).collect();
     ensure!(!id.is_empty(), "missing machine id");
     let (mut r, mut w) = secure::SessionKeys::derive(&sess.key, ns, &nt, secure::Role::Teacher).split(r, w);
@@ -901,7 +911,7 @@ fn nettest(app: AppHandle, st: State<St>, ids: Vec<String>, count: u32, ms: u64)
     std::thread::spawn(move || {
         // give students time to join the groups
         std::thread::sleep(Duration::from_millis(500));
-        if let Err(e) = nettest::send(ch, net::primary_ip(), &tid, count, ms) {
+        if let Err(e) = nettest::send(ch, LAN_IP.lock().unwrap().unwrap_or_else(net::primary_ip), &tid, count, ms) {
             logln!("network test: {e}");
             app.emit("toast", tr("rs.nettestFailed", &[("error", &e.to_string())])).ok();
         }

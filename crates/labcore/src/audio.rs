@@ -292,6 +292,10 @@ fn open(inner: &Arc<Inner>, input: bool, name: Option<&str>) -> Result<cpal::Str
 }
 
 impl Audio {
+    pub fn set_iface(&self, ip: Ipv4Addr) {
+        crate::net::set_send_iface(&self.inner.tx, ip);
+    }
+
     /// `key` authenticates every packet sent and received (shared with the video engines).
     pub fn new(channel: u8, iface: Ipv4Addr, key: crate::net::MediaKey) -> Result<Self> {
         let rx = crate::net::mcast_socket(crate::AUDIO_PORT, iface)?;

@@ -33,7 +33,7 @@ export async function startCamera() {
     }, 100);
     const ids = targets();
     await send(ids, { t: "video", groups: [G.CLASS] });
-    await send(ids, { t: "view", v: "screen", g: G.CLASS, full: false, title: t("cam.title") });
+    await send(ids, { t: "view", v: "screen", g: G.CLASS, full: false, titleKey: "cam.title" });
     set({ cast: "camera" });
     if (st().cfg!.settings.camWithVoice !== false) setVoice({ kind: "broadcast" });
   } catch (e) {
