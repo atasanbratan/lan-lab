@@ -608,6 +608,8 @@ async fn quit(app: AppHandle, admin: String) -> Res<()> {
 fn main() {
     diag::init_log(&log_path(), 1 << 20);
     logln!("LanLab Student agent {} starting", labcore::VERSION);
+    // a web filter left on by a crash would leave the student without internet
+    std::thread::spawn(sys::reset_url_filter);
     // the real channel comes with the teacher (service state)
     let ch = 1;
     let ip = net::primary_ip();

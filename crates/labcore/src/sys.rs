@@ -579,21 +579,49 @@ fn proxy_conn(mut c: TcpStream, filter: Arc<Mutex<Filter>>) -> Result<()> {
     Ok(())
 }
 
+/// Turn the system proxy to the local filter, or put back what the student had before.
+/// Never touches a proxy that is not ours: the teacher sends "allow" to every student that joins.
 fn set_system_proxy(on: bool) -> Result<()> {
     let addr = format!("127.0.0.1:{PROXY_PORT}");
     #[cfg(windows)]
     {
-        let k = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-        run("reg", &["add", k, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", if on { "1" } else { "0" }, "/f"])?;
+        const INET: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+        const SAVED: &str = r"HKCU\Software\LanLab\SavedProxy";
+        const NAMES: [&str; 3] = ["ProxyEnable", "ProxyServer", "ProxyOverride"];
+        let set = |k: &str, name: &str, v: &str| {
+            let (ty, v) = if name == "ProxyEnable" { ("REG_DWORD", v.to_string()) } else { ("REG_SZ", v.to_string()) };
+            run("reg", &["add", k, "/v", name, "/t", ty, "/d", &v, "/f"])
+        };
+        let ours = reg_get(INET, "ProxyServer").as_deref() == Some(addr.as_str());
         if on {
-            run("reg", &["add", k, "/v", "ProxyServer", "/t", "REG_SZ", "/d", &addr, "/f"])?;
-            run("reg", &["add", k, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", "<local>", "/f"])?;
+            // save once: the filter's own 5 s re-apply must not overwrite the student's settings with ours
+            if !ours && reg_get(SAVED, "saved").is_none() {
+                for n in NAMES {
+                    set(SAVED, n, &reg_get(INET, n).map(|v| dword(&v).unwrap_or(v)).unwrap_or_default())?;
+                }
+                run("reg", &["add", SAVED, "/v", "saved", "/t", "REG_SZ", "/d", "1", "/f"])?;
+            }
+            set(INET, "ProxyEnable", "1")?;
+            set(INET, "ProxyServer", &addr)?;
+            set(INET, "ProxyOverride", "<local>")?;
+        } else if ours {
+            if reg_get(SAVED, "saved").is_some() {
+                for n in NAMES {
+                    match reg_get(SAVED, n).filter(|v| !v.is_empty()) {
+                        Some(v) => set(INET, n, &v)?,
+                        None if n == "ProxyEnable" => set(INET, n, "0")?,
+                        None => run("reg", &["delete", INET, "/v", n, "/f"]).unwrap_or(()),
+                    }
+                }
+                run("reg", &["delete", SAVED, "/f"])?;
+            } else {
+                set(INET, "ProxyEnable", "0")?;
+            }
         }
         Ok(())
     }
     #[cfg(unix)]
     {
-        let _ = &addr;
         let g = |a: &[&str]| run("gsettings", a);
         if on {
             for p in ["http", "https"] {
@@ -602,9 +630,45 @@ fn set_system_proxy(on: bool) -> Result<()> {
             }
             g(&["set", "org.gnome.system.proxy", "mode", "manual"])
         } else {
-            g(&["set", "org.gnome.system.proxy", "mode", "none"])
+            // shortcut: Linux does not save the student's own proxy, only leaves a foreign one alone; save it like Windows if schools need it
+            let port = command("gsettings", &["get", "org.gnome.system.proxy.http", "port"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            if port == PROXY_PORT.to_string() {
+                g(&["set", "org.gnome.system.proxy", "mode", "none"])?;
+            }
+            let _ = &addr;
+            Ok(())
         }
     }
+}
+
+/// Undo a web filter left on by a student app that was closed or crashed while filtering.
+pub fn reset_url_filter() {
+    if URL_FILTER.lock().unwrap().is_none() {
+        set_system_proxy(false).ok();
+    }
+}
+
+/// One value from `reg query` ("    Name    REG_SZ    value"); None when the key or value is missing.
+#[cfg(windows)]
+fn reg_get(key: &str, name: &str) -> Option<String> {
+    let o = command("reg", &["query", key, "/v", name]).output().ok().filter(|o| o.status.success())?;
+    reg_value(&String::from_utf8_lossy(&o.stdout), name)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn reg_value(out: &str, name: &str) -> Option<String> {
+    out.lines().find_map(|l| {
+        let mut p = l.trim().splitn(3, "    ");
+        (p.next()? == name).then_some(())?;
+        p.next()?;
+        Some(p.next().unwrap_or("").trim().to_string())
+    })
+}
+
+/// "0x1" from `reg query` as the decimal `reg add` takes.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn dword(v: &str) -> Option<String> {
+    v.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).map(|n| n.to_string())
 }
 
 static PROC_FILTER: OnceLock<Arc<Mutex<Filter>>> = OnceLock::new();
@@ -847,5 +911,36 @@ mod tests {
         assert_eq!(safe_join(b, "C:\\x\\y.txt"), Path::new("/base/x/y.txt"));
         assert_eq!(safe_name("..\\..\\evil.exe"), "evil.exe");
         assert_eq!(safe_name(".."), "file");
+    }
+    /// `reg query "HKCU\...\Internet Settings" /v <name>` output as Windows prints it (CRLF, 4-space columns).
+    const REG_OUT: &str = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n    ProxyEnableX    REG_DWORD    0x7\r\n    ProxyEnable    REG_DWORD    0x1\r\n    MigrateProxy    REG_DWORD    0x0\r\n    ProxyServer    REG_SZ    127.0.0.1:47829\r\n    ProxyOverride    REG_SZ    *.corp;<local>\r\n    AutoConfigURL    REG_SZ    \r\n    Comment    REG_SZ    my school proxy  (room 4)\r\n\r\n";
+
+    #[test]
+    fn reg_value_parses_reg_query_output() {
+        assert_eq!(reg_value(REG_OUT, "ProxyEnable").as_deref(), Some("0x1"), "exact name, not the ProxyEnableX line before it");
+        assert_eq!(reg_value(REG_OUT, "ProxyEnableX").as_deref(), Some("0x7"));
+        assert_eq!(reg_value(REG_OUT, "MigrateProxy").as_deref(), Some("0x0"));
+        assert_eq!(reg_value(REG_OUT, "ProxyServer").as_deref(), Some("127.0.0.1:47829"));
+        assert_eq!(reg_value(REG_OUT, "ProxyOverride").as_deref(), Some("*.corp;<local>"));
+        assert_eq!(reg_value(REG_OUT, "Comment").as_deref(), Some("my school proxy  (room 4)"), "inner spaces kept");
+        assert_eq!(reg_value(REG_OUT, "AutoConfigURL").as_deref(), Some(""), "empty REG_SZ is Some(\"\")");
+        assert_eq!(reg_value("    AutoConfigURL    REG_SZ", "AutoConfigURL").as_deref(), Some(""), "empty REG_SZ without trailing spaces");
+        assert_eq!(reg_value(REG_OUT, "Proxy"), None, "a prefix of a name is not that name");
+        assert_eq!(reg_value(REG_OUT, "ProxyEnableXY"), None);
+        assert_eq!(reg_value(REG_OUT, "AutoDetect"), None, "missing name");
+        assert_eq!(reg_value("ERROR: The system was unable to find the specified registry key or value.\r\n", "ProxyEnable"), None);
+        assert_eq!(reg_value("", "ProxyEnable"), None);
+    }
+
+    #[test]
+    fn dword_hex_to_decimal() {
+        assert_eq!(dword("0x0").as_deref(), Some("0"));
+        assert_eq!(dword("0x1").as_deref(), Some("1"));
+        assert_eq!(dword("0x10").as_deref(), Some("16"), "hex, not decimal");
+        assert_eq!(dword("0xffffffff").as_deref(), Some("4294967295"));
+        assert_eq!(dword("1"), None, "reg query always prints 0x");
+        assert_eq!(dword("0x"), None);
+        assert_eq!(dword("0xzz"), None);
+        assert_eq!(dword(""), None);
     }
 }
