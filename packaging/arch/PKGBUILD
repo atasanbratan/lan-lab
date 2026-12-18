@@ -20,5 +20,6 @@ package() {
   bsdtar -xf data.tar.gz -C "$pkgdir"
   # lanlab.install calls these with the dpkg arguments
   mkdir -p "$pkgdir/usr/share/lanlab/$LANLAB_APP"
-  bsdtar -xf control.tar.gz -C "$pkgdir/usr/share/lanlab/$LANLAB_APP" --include='./postinst' --include='./prerm' --include='./postrm'
+  bsdtar -xf control.tar.gz -C "$pkgdir/usr/share/lanlab/$LANLAB_APP"
+  rm -f "$pkgdir/usr/share/lanlab/$LANLAB_APP"/{control,md5sums,conffiles}  # dpkg's own files; the teacher has no prerm
 }
