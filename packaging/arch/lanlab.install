@@ -1,0 +1,8 @@
+# pacman hooks for lanlab-@APP@ (CI writes lanlab-@APP@.install from this file): run the .deb maintainer scripts the
+# package carries in /usr/share/lanlab/@APP@, with the arguments dpkg would pass.
+_s=/usr/share/lanlab/@APP@
+post_install() { "$_s/postinst" configure || true; }
+post_upgrade() { "$_s/postinst" configure || true; }
+pre_upgrade() { [ ! -x "$_s/prerm" ] || "$_s/prerm" upgrade || true; }
+# the files are still there before removal: stop the service, then drop the firewall rules
+pre_remove() { [ ! -x "$_s/prerm" ] || "$_s/prerm" remove || true; "$_s/postrm" remove || true; }

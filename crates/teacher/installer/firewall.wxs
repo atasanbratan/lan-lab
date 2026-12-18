@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LanLab Teacher MSI (bundle.windows.wix): the inbound firewall rule the NSIS hooks also add.
+     Linked through the LanLabTeacherSetup component group; [INSTALLDIR] is the Tauri template's install folder. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <ComponentGroup Id="LanLabTeacherSetup" Directory="INSTALLDIR">
+      <Component Id="LanLabTeacherMarker" Guid="*">
+        <RegistryValue Root="HKLM" Key="Software\LanLab\Teacher" Name="msi" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <SetProperty Id="LanLabFwDel" Sequence="execute" Before="LanLabFwDel"
+      Value="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall delete rule name=&quot;LanLab Teacher&quot;" />
+    <CustomAction Id="LanLabFwDel" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+    <SetProperty Id="LanLabFwAdd" Sequence="execute" Before="LanLabFwAdd"
+      Value="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall add rule name=&quot;LanLab Teacher&quot; dir=in action=allow enable=yes profile=any program=&quot;[INSTALLDIR]lanlab-teacher.exe&quot;" />
+    <CustomAction Id="LanLabFwAdd" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+    <SetProperty Id="LanLabFwOff" Sequence="execute" Before="LanLabFwOff"
+      Value="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall delete rule name=&quot;LanLab Teacher&quot;" />
+    <CustomAction Id="LanLabFwOff" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+
+    <InstallExecuteSequence>
+      <Custom Action="LanLabFwDel" After="InstallFiles">NOT REMOVE="ALL"</Custom>
+      <Custom Action="LanLabFwAdd" After="LanLabFwDel">NOT REMOVE="ALL"</Custom>
+      <Custom Action="LanLabFwOff" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

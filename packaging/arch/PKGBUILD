@@ -1,0 +1,24 @@
+# Arch Linux package (.pkg.tar.zst) repacked from the CI .deb: the same binaries and files, built on Ubuntu 22.04
+# (Arch ships newer glibc and WebKitGTK 4.1). The .deb maintainer scripts run from lanlab-<app>.install (see lanlab.install).
+# CI: copy the .deb here as app.deb, then  LANLAB_APP=teacher|student LANLAB_VER=x.y.z makepkg
+pkgname=lanlab-${LANLAB_APP:?set LANLAB_APP}
+pkgver=${LANLAB_VER:?set LANLAB_VER}
+pkgrel=1
+pkgdesc="LanLab digital language lab - ${LANLAB_APP}"
+arch=(x86_64)
+url="https://github.com/atasanbratan/lan-lab"
+license=(LicenseRef-LanLab)
+depends=(webkit2gtk-4.1 gtk3 libayatana-appindicator alsa-lib xdotool libxcb libpipewire mesa libglvnd dbus)
+options=(!strip !debug)
+install=lanlab-${LANLAB_APP}.install
+source=(app.deb)
+noextract=(app.deb)
+sha256sums=(SKIP)
+
+package() {
+  bsdtar -xf app.deb data.tar.gz control.tar.gz
+  bsdtar -xf data.tar.gz -C "$pkgdir"
+  # lanlab.install calls these with the dpkg arguments
+  mkdir -p "$pkgdir/usr/share/lanlab/$LANLAB_APP"
+  bsdtar -xf control.tar.gz -C "$pkgdir/usr/share/lanlab/$LANLAB_APP" --include='./postinst' --include='./prerm' --include='./postrm'
+}

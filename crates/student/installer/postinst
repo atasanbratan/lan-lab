@@ -10,8 +10,8 @@ fi
 
 # Screen capture and input injection need Xorg; GDM defaults to Wayland.
 # Sets WaylandEnable=false right under [daemon], keeping every other line.
-gdm=/etc/gdm3/custom.conf
-if [ -f "$gdm" ]; then
+for gdm in /etc/gdm3/custom.conf /etc/gdm/custom.conf; do  # Debian/Ubuntu, Arch
+[ -f "$gdm" ] || continue
   tmp=$(mktemp)
   awk '
     /^[ \t]*\[/ {
@@ -29,7 +29,7 @@ if [ -f "$gdm" ]; then
     echo "LanLab: Wayland disabled in $gdm. Log out and back in (or reboot) to use LanLab Student."
   fi
   rm -f "$tmp"
-fi
+done
 
 if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status | grep -q '^Status: active'; then
   for p in 47811/udp 47812/tcp 47813/tcp 47820/udp 47821/udp; do ufw allow "$p" >/dev/null || true; done

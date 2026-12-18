@@ -1,7 +1,8 @@
 # Releasing LanLab
 
 Releases are built and published by `.github/workflows/release.yml` when a `v*` tag is pushed. It builds the
-Windows and Ubuntu installers, signs each one (`<file>.sig`), writes `latest.json`, creates a release in this
+installers (Windows setup `.exe` and `.msi`, Ubuntu/Debian `.deb`, Arch `.pkg.tar.zst` repacked from the `.deb` by
+`packaging/arch`; student updates use the `.exe` and `.deb`), signs each one (`<file>.sig`), writes `latest.json`, creates a release in this
 repository, and publishes the same files to the public repository `atasanbratan/lanlab-releases`, which is what
 teacher apps check for updates. It also builds the vendor-only **LanLab License Manager** as a workflow artifact
 (`license-manager`, kept 90 days). That artifact is never attached to a public release.

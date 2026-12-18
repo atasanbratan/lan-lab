@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LanLab Student MSI (bundle.windows.wix): what hooks.nsh does for the NSIS setup - firewall rules for the app and
+     the service, and the LanLabStudent service (lanlab-studentd.exe install / uninstall).
+     Linked through the LanLabStudentSetup component group; [INSTALLDIR] is the Tauri template's install folder. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <ComponentGroup Id="LanLabStudentSetup" Directory="INSTALLDIR">
+      <Component Id="LanLabStudentMarker" Guid="*">
+        <RegistryValue Root="HKLM" Key="Software\LanLab\Student" Name="msi" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- before any file is removed or replaced (also in the old version's uninstall during an upgrade):
+         the running service keeps lanlab-studentd.exe open -->
+    <SetProperty Id="LanLabSvcStop" Sequence="execute" Before="LanLabSvcStop"
+      Value="&quot;[System64Folder]net.exe&quot; stop LanLabStudent" />
+    <CustomAction Id="LanLabSvcStop" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+
+    <SetProperty Id="LanLabFwDel1" Sequence="execute" Before="LanLabFwDel1"
+      Value="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall delete rule name=&quot;LanLab Student&quot;" />
+    <CustomAction Id="LanLabFwDel1" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+    <SetProperty Id="LanLabFwDel2" Sequence="execute" Before="LanLabFwDel2"
+      Value="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall delete rule name=&quot;LanLab Student Service&quot;" />
+    <CustomAction Id="LanLabFwDel2" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+    <SetProperty Id="LanLabFwAdd1" Sequence="execute" Before="LanLabFwAdd1"
+      Value="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall add rule name=&quot;LanLab Student&quot; dir=in action=allow enable=yes profile=any program=&quot;[INSTALLDIR]lanlab-student.exe&quot;" />
+    <CustomAction Id="LanLabFwAdd1" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+    <SetProperty Id="LanLabFwAdd2" Sequence="execute" Before="LanLabFwAdd2"
+      Value="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall add rule name=&quot;LanLab Student Service&quot; dir=in action=allow enable=yes profile=any program=&quot;[INSTALLDIR]lanlab-studentd.exe&quot;" />
+    <CustomAction Id="LanLabFwAdd2" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+
+    <!-- creates (or updates) and starts the service; a failure fails the install, as the NSIS setup warns -->
+    <SetProperty Id="LanLabSvcInstall" Sequence="execute" Before="LanLabSvcInstall"
+      Value="&quot;[INSTALLDIR]lanlab-studentd.exe&quot; install" />
+    <CustomAction Id="LanLabSvcInstall" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="check" Impersonate="no" />
+
+    <!-- stops and deletes the service before its files go -->
+    <SetProperty Id="LanLabSvcRemove" Sequence="execute" Before="LanLabSvcRemove"
+      Value="&quot;[INSTALLDIR]lanlab-studentd.exe&quot; uninstall" />
+    <CustomAction Id="LanLabSvcRemove" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+    <SetProperty Id="LanLabFwOff1" Sequence="execute" Before="LanLabFwOff1"
+      Value="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall delete rule name=&quot;LanLab Student&quot;" />
+    <CustomAction Id="LanLabFwOff1" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+    <SetProperty Id="LanLabFwOff2" Sequence="execute" Before="LanLabFwOff2"
+      Value="&quot;[System64Folder]netsh.exe&quot; advfirewall firewall delete rule name=&quot;LanLab Student Service&quot;" />
+    <CustomAction Id="LanLabFwOff2" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Return="ignore" Impersonate="no" />
+
+    <InstallExecuteSequence>
+      <Custom Action="LanLabSvcStop" Before="RemoveFiles" />
+      <Custom Action="LanLabFwDel1" After="InstallFiles">NOT REMOVE="ALL"</Custom>
+      <Custom Action="LanLabFwDel2" After="LanLabFwDel1">NOT REMOVE="ALL"</Custom>
+      <Custom Action="LanLabFwAdd1" After="LanLabFwDel2">NOT REMOVE="ALL"</Custom>
+      <Custom Action="LanLabFwAdd2" After="LanLabFwAdd1">NOT REMOVE="ALL"</Custom>
+      <Custom Action="LanLabSvcInstall" After="LanLabFwAdd2">NOT REMOVE="ALL"</Custom>
+      <Custom Action="LanLabSvcRemove" After="LanLabSvcStop">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="LanLabFwOff1" After="LanLabSvcRemove">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="LanLabFwOff2" After="LanLabFwOff1">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>
