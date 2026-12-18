@@ -1567,6 +1567,17 @@ async function main() {
       const m = await evaluate(`window.__calls.slice(${c1}).filter((c) => c.cmd === "rec_start").length`);
       item("a real 404 question: one rec_start (error and play() rejection don't both record)", m === 1, `${m} rec_start`);
     });
+
+    // regression: in the column card (align-items:flex-start) the level meter shrank to width 0 while recording
+    await runCase("34 oral exam: the level meter is visible while recording", async () => {
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      await evaluate(`(() => { const A = window.Audio; window.Audio = function () { const a = new A(); a.play = () => new Promise(() => {}); setTimeout(() => a.dispatchEvent(new Event("error")), 100); return a; }; })()`);
+      await emit("cmd", { t: "view", v: "oral", id: 9, url: "/f/t/q.mp3", secs: 60 });
+      await waitFor(`document.querySelector(".s-oral .s-card.col .vu")`, "recording card with a level meter");
+      const r = await evaluate(`(() => { const v = document.querySelector(".s-oral .s-card.col .vu"); return { vu: v.getBoundingClientRect().width, card: v.closest(".s-card").getBoundingClientRect().width }; })()`);
+      item("level meter spans the recording card", r.vu > r.card / 2, `vu ${Math.round(r.vu)}px of card ${Math.round(r.card)}px`, await shot("34 oral level meter"));
+    });
   } finally {
     await cleanup(browserWs);
   }

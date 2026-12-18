@@ -182,6 +182,11 @@ fn on_state(app: &AppHandle, state: Value) {
             st.vrx.set_channel(ch as u8);
             st.vtx.set_channel(ch as u8);
         }
+        // send our media out the card the teacher is on, not the default route (e.g. a USB modem)
+        if let Some(ip) = teacher["ip"].as_str().and_then(|i| i.parse().ok()).and_then(net::ip_toward) {
+            st.audio.set_iface(ip);
+            st.vtx.set_iface(ip);
+        }
         if let Some(t) = app.tray_by_id("tray") {
             t.set_tooltip(Some(tip(&teacher))).ok();
         }

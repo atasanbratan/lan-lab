@@ -90,17 +90,18 @@ pub fn lan_ipv4s() -> Vec<(Ipv4Addr, Ipv4Addr)> {
         .collect()
 }
 
+/// Our address on the interface the OS would use to reach `dst` (no packet is sent).
+pub fn ip_toward(dst: Ipv4Addr) -> Option<Ipv4Addr> {
+    let a = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect((dst, 9)).and_then(|_| s.local_addr())).ok()?;
+    match a.ip() {
+        std::net::IpAddr::V4(v) if !v.is_unspecified() => Some(v),
+        _ => None,
+    }
+}
+
 /// The IPv4 address of the interface holding the default route.
 pub fn primary_ip() -> Ipv4Addr {
-    let via_route = UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| s.connect("10.255.255.255:9").map(|_| s))
-        .and_then(|s| s.local_addr())
-        .ok()
-        .and_then(|a| match a.ip() {
-            std::net::IpAddr::V4(v) if !v.is_unspecified() => Some(v),
-            _ => None,
-        });
-    via_route
+    ip_toward(Ipv4Addr::new(10, 255, 255, 255))
         .or_else(|| lan_ipv4s().first().map(|x| x.0))
         .unwrap_or(Ipv4Addr::LOCALHOST)
 }
@@ -314,6 +315,15 @@ mod tests {
         let s = mcast_socket(0, Ipv4Addr::UNSPECIFIED).unwrap();
         set_send_iface(&s, Ipv4Addr::LOCALHOST);
         assert_eq!(socket2::SockRef::from(&s).multicast_if_v4().unwrap(), Ipv4Addr::LOCALHOST);
+    }
+
+    /// Media goes out the card that reaches the teacher, not the default route's.
+    #[test]
+    fn ip_toward_picks_the_card_for_the_destination() {
+        assert_eq!(ip_toward(Ipv4Addr::LOCALHOST), Some(Ipv4Addr::LOCALHOST));
+        if let Some(&(ip, _)) = lan_ipv4s().first() {
+            assert_eq!(ip_toward(ip), Some(ip), "own LAN address {ip}");
+        }
     }
 
     #[test]
