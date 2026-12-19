@@ -52,6 +52,8 @@ function join(p: { id: string; info: StudentInfo }) {
     send([p.id], { t: "video", groups: [G.CLASS] });
     send([p.id], { t: "view", v: "screen", g: G.CLASS, full: s.cast === "camera" ? false : !s.cfg!.settings.castWindowed, titleKey: s.cast === "camera" ? "cam.title" : undefined });
   }
+  const dev = s.cfg!.layout[p.id]?.device;
+  if (dev && (dev.usb !== "allow" || dev.noexec || !dev.cdrom)) send([p.id], { t: "device", ...dev });
   const pol = s.cfg!.settings;
   send([p.id], { t: "policy", lockOnLoss: !!pol.lockOnLoss, hideTray: !!pol.hideTray, handClear: pol.handClear ?? 0, lockImage: pol.lockText ?? "" });
   if (s.cfg!.urlFilter || s.cfg!.procFilter) {

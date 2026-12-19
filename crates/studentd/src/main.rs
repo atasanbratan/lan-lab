@@ -30,6 +30,8 @@ macro_rules! logln { ($($a:tt)*) => { $crate::log(&format!($($a)*)) } }
 
 #[cfg(windows)]
 mod win;
+#[cfg(test)]
+mod tests;
 
 // ---------------- config ----------------
 
@@ -198,6 +200,38 @@ impl Svc {
     }
 }
 
+// ---------------- device control ----------------
+
+/// Device restrictions hold only while a teacher runs the class (the teacher sends them again on join). The marker
+/// says this service set them, so a reset never undoes a policy the PC's own admin set.
+fn device_marker() -> PathBuf {
+    config_dir().join("device-policy")
+}
+
+fn set_devices(usb: &str, no_exec: bool, cdrom: bool) -> Result<()> {
+    let restricted = usb != "allow" || no_exec || !cdrom;
+    if restricted {
+        // marked first: a policy applied halfway is still undone later
+        std::fs::write(device_marker(), b"")?;
+    }
+    sys::device_policy(usb, no_exec, cdrom)?;
+    if !restricted {
+        std::fs::remove_file(device_marker()).ok();
+    }
+    Ok(())
+}
+
+/// Lift the restrictions this service set: when the class ends, at service start, on uninstall.
+fn reset_devices() {
+    if !device_marker().exists() {
+        return;
+    }
+    match set_devices("allow", false, true) {
+        Ok(()) => logln!("device restrictions lifted"),
+        Err(e) => logln!("lifting device restrictions: {e:#}"),
+    }
+}
+
 // ---------------- teacher connection ----------------
 
 async fn teacher_loop(svc: Arc<Svc>) {
@@ -223,6 +257,7 @@ async fn teacher_loop(svc: Arc<Svc>) {
                 Ok(()) => logln!("teacher session closed"),
                 Err(e) => logln!("teacher session {ip}: {e:#}"),
             }
+            tokio::task::spawn_blocking(reset_devices).await.ok();
             // set only once the teacher proved the classroom key
             let authed = svc.to_teacher.lock().unwrap().take().is_some();
             *svc.teacher.lock().unwrap() = Value::Null;
@@ -301,7 +336,7 @@ async fn on_teacher(svc: &Arc<Svc>, f: net::Frame) {
                 false
             }
             "device" => {
-                sys::device_policy(&s("usb"), m["noexec"] == true, m["cdrom"] != false)?;
+                set_devices(&s("usb"), m["noexec"] == true, m["cdrom"] != false)?;
                 false
             }
             "time" => {
@@ -683,6 +718,8 @@ pub fn serve(service: bool, stop: impl std::future::Future<Output = ()> + Send +
     });
     svc.save()?;
     logln!("lanlab-studentd {} starting (config {}, service={service})", labcore::VERSION, dir.display());
+    // left on by a crash or power loss mid-class
+    reset_devices();
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
@@ -716,7 +753,10 @@ fn main() {
         #[cfg(windows)]
         "install" => win::install(),
         #[cfg(windows)]
-        "uninstall" => win::uninstall(),
+        "uninstall" => {
+            reset_devices();
+            win::uninstall()
+        }
         #[cfg(windows)]
         "run-service" => win::run_service(),
         // systemd runs the service in the foreground

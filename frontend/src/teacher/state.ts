@@ -44,7 +44,7 @@ export interface Cfg {
   room: string; channel: number; teacher: string; course: string;
   accounts: { name: string; desc: string; perms: string | string[]; disabled: boolean }[];
   settings: Record<string, any>;
-  layout: Record<string, { x: number; y: number; nick?: string }>;
+  layout: Record<string, { x: number; y: number; nick?: string; device?: Cfg["device"] }>;
   groups: { name: string; members: string[]; leader?: string; perms?: string[] }[];
   commands: { name: string; path: string; args: string }[];
   urls: string[];

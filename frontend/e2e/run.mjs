@@ -1578,6 +1578,42 @@ async function main() {
       const r = await evaluate(`(() => { const v = document.querySelector(".s-oral .s-card.col .vu"); return { vu: v.getBoundingClientRect().width, card: v.closest(".s-card").getBoundingClientRect().width }; })()`);
       item("level meter spans the recording card", r.vu > r.card / 2, `vu ${Math.round(r.vu)}px of card ${Math.round(r.card)}px`, await shot("34 oral level meter"));
     });
+
+    // regression: a USB block stayed on the student PC forever; now the student lifts it when the class ends, so the
+    // teacher keeps the policy per PC and sends it again when that PC joins
+    await runCase("35 device control: kept per PC and sent again on join", async () => {
+      const dlg = `document.querySelector("[role=dialog]")`;
+      const label = (text, i = 0) => `[...${dlg}.querySelectorAll("fieldset")[${i}].querySelectorAll("label")].find((l) => l.textContent.trim() === ${JSON.stringify(text)}).querySelector("input")`;
+      const devSent = (c0) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && c.args.msg?.t === "device").map((c) => ({ ids: c.args.ids, msg: c.args.msg }))`);
+      const rejoin = async (...ids) => {
+        for (const id of ids) await emit("student", { ev: "leave", id });
+        await sleep(150);
+        const c0 = await evaluate(`window.__calls.length`);
+        for (const id of ids) await emit("student", { ev: "join", ...STUDENTS.find((s) => s.id === id) });
+        await sleep(400);
+        return devSent(c0);
+      };
+      const apply = async (usb) => {
+        await click(tool("Device Control"));
+        await waitFor(btn("Apply", dlg), "Device Control dialog");
+        await click(label(usb));
+        await click(btn("OK", dlg));
+        await sleep(300);
+      };
+      await teacher(); // s03 selected
+      await apply("Forbid");
+      const layout = await evaluate(`window.__calls.filter((c) => c.cmd === "cfg_set" && c.args.patch.layout).pop()?.args.patch.layout`);
+      item("policy stored on the selected PC only", layout?.s03?.device?.usb === "forbid" && !Object.entries(layout ?? {}).some(([id, l]) => id !== "s03" && l.device),
+        JSON.stringify(Object.fromEntries(Object.entries(layout ?? {}).filter(([, l]) => l.device))));
+      let sent = await rejoin("s03", "s04");
+      item("rejoin of that PC gets its policy again, the other PC gets none",
+        sent.length === 1 && sent[0].ids.join() === "s03" && sent[0].msg.usb === "forbid" && sent[0].msg.cdrom === true, JSON.stringify(sent));
+      // an open policy is not resent: nothing to restore
+      await waitFor(`document.querySelectorAll(".tile.sel").length === 1`, "s03 still selected");
+      await apply("Allow");
+      sent = await rejoin("s03");
+      item("after Allow, a rejoin sends no device message", sent.length === 0, JSON.stringify(sent));
+    });
   } finally {
     await cleanup(browserWs);
   }

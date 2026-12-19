@@ -5,4 +5,6 @@ if [ -d /run/systemd/system ]; then
   systemctl stop lanlab-studentd.service || true
   if [ "$1" = remove ]; then systemctl disable lanlab-studentd.service || true; fi
 fi
+# a USB / CD-ROM block from the teacher must not outlive the app
+if [ "$1" = remove ]; then rm -f /etc/modprobe.d/lanlab.conf; fi
 exit 0
