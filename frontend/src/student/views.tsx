@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Bookmark, Circle, Download, FileText, Lock, Play, Repeat, Send, Square } from "lucide-react";
 import { convertFileSrc, invoke, isVideo, labUrl, listen } from "../shared/tauri";
 import { fmtTime, loadPeaks, MediaPlayer, toast, useInterval, Vu, Waveform } from "../shared/ui";
-import { abs, Msg, pathOf, S, set, toTeacher } from "./state";
+import { abs, bannerOf, Msg, pathOf, recStart, S, set, toTeacher } from "./state";
 import { ExamView } from "./ExamView";
 import { t } from "../shared/i18n";
 
@@ -18,7 +18,7 @@ export function Views() {
       case "compare": return <PracticeView v={v} compare />;
       case "topic": return <TopicView v={v} />;
       case "study": return <StudyView v={v} />;
-      case "oral": return <OralView v={v} />;
+      case "oral": return <OralView key={String(v.id)} v={v} />;
       case "exam": return <ExamView key={v.seq} v={v} />;
       default: return <div className="s-empty">{t("sp.waiting")}</div>;
     }
@@ -45,7 +45,7 @@ function ScreenView({ v }: { v: Msg }) {
   }, [v.g]);
   return (
     <div className="s-screen">
-      {!v.full && <Title>{v.title ?? t("hub.teacherScreen")}</Title>}
+      {!v.full && <Title>{v.titleKey ? t(v.titleKey) : v.title ?? t("hub.teacherScreen")}</Title>}
       <div className="img">{ts ? <img alt="" src={labUrl(`frame/${v.g}?${ts}`)} /> : <span>{t("sv.waitPic")}</span>}</div>
     </div>
   );
@@ -83,15 +83,15 @@ function MediaView({ v }: { v: Msg }) {
   useFollow(el);
   useEffect(() => {
     if (el.current) el.current.muted = !!v.muted && !original;
-    if (original && el.current) el.current.volume = 0.25;
+    if (el.current) el.current.volume = original ? 0.25 : 1;
   }, [v.muted, original]);
   const video = v.video ?? isVideo(v.url);
   return (
     <div className="s-media">
       {!v.full && <Title right={v.allowOriginal && <label className="check small"><input type="checkbox" checked={original} onChange={(e) => setOriginal(e.target.checked)} />{t("sv.original")}</label>}>{v.title}</Title>}
-      {v.banner && <div className="s-banner">{v.banner}</div>}
+      {v.banner && <div className="s-banner">{bannerOf(v)}</div>}
       <div className="s-video">
-        <video ref={(e) => { el.current = e; if (e) e.muted = !!v.muted; }} src={abs(v.url)} autoPlay={v.autoplay} controls={!v.lock && !v.full} style={{ display: video ? undefined : "none" }} />
+        <video ref={el} muted={!!v.muted && !original} src={abs(v.url)} autoPlay={v.autoplay} controls={!v.lock && !v.full} style={{ display: video ? undefined : "none" }} />
         {!video && <div className="s-audio"><Play size={40} /><span>{v.title}</span></div>}
       </div>
     </div>
@@ -106,8 +106,7 @@ function useRecorder() {
   const [level, setLevel] = useState(0);
   useInterval(() => invoke<number>("rec_level").then(setLevel), rec ? 120 : null);
   const start = async (name: string) => {
-    const p = await invoke<string>("rec_start", { name: `${name}-${Date.now()}.wav` }).catch((e) => (toast(String(e), true), null));
-    setRec(p);
+    setRec(await recStart(`${name}-${Date.now()}.wav`));
   };
   const stop = async () => {
     await invoke("rec_stop").catch(() => {});
@@ -273,13 +272,17 @@ function OralView({ v }: { v: Msg }) {
   useEffect(() => {
     if (v.test || started.current) return;
     started.current = true;
+    let once = false;
     const go = () => {
+      if (once) return;
+      once = true;
       r.start("oral-exam");
       if (v.secs) setLeft(v.secs);
     };
     if (v.url) {
       const a = new Audio(abs(v.url));
-      a.onended = go;
+      // a question that cannot load must not leave the student waiting for ever
+      a.onended = a.onerror = go;
       a.play().catch(go);
     } else go();
   }, []);
@@ -293,7 +296,7 @@ function OralView({ v }: { v: Msg }) {
   return (
     <div className="s-oral">
       <Title>{v.test ? t("sv.micTest") : t("tool.oralExam")}</Title>
-      <div className="s-card col"><div style={{ whiteSpace: "pre-wrap" }}>{v.tip}</div>{v.sentence && <b style={{ fontSize: 18 }}>{v.sentence}</b>}</div>
+      <div className="s-card col"><div style={{ whiteSpace: "pre-wrap" }}>{v.tip ?? t(v.test ? "oe.testTip" : "oe.tipDefault")}</div>{v.test && <b style={{ fontSize: 18 }}>{v.sentence ?? t("oe.sentenceDefault")}</b>}</div>
       {r.rec && <div className="s-card col"><div className="row"><Circle size={14} color="#ef4444" fill="#ef4444" /><b>{t("sv.recording")}</b>{left != null && <span className="time">{fmtTime(Math.max(0, left))}</span>}</div><Vu level={r.level} /></div>}
       {v.test ? (
         <div className="row">

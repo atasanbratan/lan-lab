@@ -123,7 +123,7 @@ function StatusBar() {
     <div className="status">
       <span>{t("app.total")} <b>{all.length}</b> {t("app.students", { count: all.length })}</span>
       <span>{t("app.online")} <b>{on.length}</b></span>
-      <span>{t("app.loggedIn")} <b>{on.filter((s) => s.login).length}</b></span>
+      <span>{t("app.loggedIn")} <b>{on.filter((s) => s.login && !s.offline).length}</b></span>
       <span>{t("app.selected")} <b>{sel.length}</b></span>
       {lic && lic.mode !== "Licensed" && (
         <button className="btn sm ghost lic-badge" title={t("app.licTitle", { mode: lic.mode })} onClick={() => openDialog("about")}>

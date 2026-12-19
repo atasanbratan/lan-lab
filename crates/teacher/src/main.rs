@@ -93,6 +93,8 @@ struct St {
 }
 
 static CONN_GEN: AtomicU64 = AtomicU64::new(1);
+/// Our address on the network the students connect over: the default route can be another card (VPN, second NIC).
+static LAN_IP: Mutex<Option<std::net::Ipv4Addr>> = Mutex::new(None);
 
 impl St {
     fn save(&self) -> Res<()> {
@@ -373,6 +375,14 @@ async fn handle_conn(app: AppHandle, mut s: tokio::net::TcpStream, peer: SocketA
     net::write_frame(&mut w, &welcome, &[]).await?;
     let a = tokio::time::timeout(to, net::read_frame(&mut r)).await??.msg;
     ensure!(a["t"] == "auth" && auth::verify(&sess.key, "S", &nt, a["proof"].as_str().unwrap_or("")), "bad classroom key");
+    // shortcut: students on two networks at once get media only on the last one's card; send per card if a school needs it
+    if let (Ok(SocketAddr::V4(l)), Ok(e)) = (r.as_ref().local_addr(), app.state::<St>().engines()) {
+        if !l.ip().is_loopback() && LAN_IP.lock().unwrap().replace(*l.ip()) != Some(*l.ip()) {
+            logln!("media goes out via {}", l.ip());
+            e.audio.set_iface(*l.ip());
+            e.vtx.set_iface(*l.ip());
+        }
+    }
     let id: String = hello["mid"].as_str().unwrap_or("").chars().filter(char::is_ascii_alphanumeric).take(32).collect();
     ensure!(!id.is_empty(), "missing machine id");
     let (mut r, mut w) = secure::SessionKeys::derive(&sess.key, ns, &nt, secure::Role::Teacher).split(r, w);
@@ -567,6 +577,13 @@ fn on_student_msg(app: &AppHandle, id: &str, f: net::Frame) {
     }
 }
 
+/// Folder for a student's uploads: the teacher's own name for the PC first (imaged classroom PCs
+/// often share one host name), else the student's claim; the connection id keeps classmates apart.
+fn upload_folder(nick: &Value, who: &Value, id: &str) -> String {
+    let name = nick.as_str().filter(|n| !n.trim().is_empty()).or(who.as_str()).unwrap_or(id);
+    format!("{} [{}]", sys::safe_name(name), sys::safe_name(id))
+}
+
 /// A file from a student (submitted file, oral exam recording, oral answer...).
 fn receive_upload(app: &AppHandle, id: &str, f: &net::Frame) -> anyhow::Result<()> {
     use std::io::Write;
@@ -574,8 +591,7 @@ fn receive_upload(app: &AppHandle, id: &str, f: &net::Frame) -> anyhow::Result<(
     let m = &f.msg;
     let kind = sys::safe_name(m["kind"].as_str().unwrap_or("Submitted"));
     let dir = st.upload_dirs.lock().unwrap().get(&kind).cloned().unwrap_or_else(|| docs_dir(&kind));
-    // the display name is the student's claim; the connection id keeps classmates' folders apart
-    let who = format!("{} [{}]", sys::safe_name(m["who"].as_str().unwrap_or(id)), sys::safe_name(id));
+    let who = upload_folder(&st.cfg.lock().unwrap()["layout"][id]["nick"], &m["who"], id);
     let key = (id.to_string(), m["tid"].as_str().unwrap_or("").to_string());
     let mut ups = st.uploads.lock().unwrap();
     if m["off"].as_u64() == Some(0) {
@@ -901,7 +917,7 @@ fn nettest(app: AppHandle, st: State<St>, ids: Vec<String>, count: u32, ms: u64)
     std::thread::spawn(move || {
         // give students time to join the groups
         std::thread::sleep(Duration::from_millis(500));
-        if let Err(e) = nettest::send(ch, net::primary_ip(), &tid, count, ms) {
+        if let Err(e) = nettest::send(ch, LAN_IP.lock().unwrap().unwrap_or_else(net::primary_ip), &tid, count, ms) {
             logln!("network test: {e}");
             app.emit("toast", tr("rs.nettestFailed", &[("error", &e.to_string())])).ok();
         }
@@ -1196,3 +1212,6 @@ fn dirs_config() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
     base.unwrap_or_else(std::env::temp_dir)
 }
+
+#[cfg(test)]
+mod tests;

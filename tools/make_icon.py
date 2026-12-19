@@ -1,4 +1,6 @@
-# Generates the app icon (PNG + ICO) without third-party libs: rounded blue square with a headset glyph.
+# Generates the 1024px source icon without third-party libs: rounded blue square with a headset glyph.
+# Then every size: `npx tauri icon crates/<app>/icons/source.png -o crates/<app>/icons` (run from frontend/).
+# Usage: python tools/make_icon.py .
 import struct, zlib, sys, math
 def png(w, h, px):
     raw = b''.join(b'\x00' + bytes(px[y*w*4:(y+1)*w*4]) for y in range(h))
@@ -17,7 +19,4 @@ def draw(n, accent):
             px[(y*n+x)*4:(y*n+x)*4+4] = bytes((*c, 255))
     return png(n, n, px)
 for app, accent in (('teacher', True), ('student', False)):
-    big = draw(256, accent)
-    open(f'{sys.argv[1]}/apps/{app}/icons/icon.png', 'wb').write(big)
-    ico = struct.pack('<HHH', 0, 1, 1) + struct.pack('<BBBBHHII', 0, 0, 0, 0, 1, 32, len(big), 22) + big
-    open(f'{sys.argv[1]}/apps/{app}/icons/icon.ico', 'wb').write(ico)
+    open(f'{sys.argv[1]}/crates/{app}/icons/source.png', 'wb').write(draw(1024, accent))

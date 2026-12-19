@@ -71,9 +71,12 @@ export function InternetDialog() {
 export function DeviceDialog() {
   const [d, setD] = useState(st().cfg!.device ?? { usb: "allow", noexec: false, cdrom: true });
   const apply = (close: boolean) => {
-    saveCfg({ device: d });
-    send(targets(), { t: "device", ...d });
-    toast(t("dev.sent", { count: targets().length }));
+    // kept per PC: a student lifts it when the class ends, and gets it again on join (hub.ts)
+    const ids = targets(), layout = { ...st().cfg!.layout };
+    for (const id of ids) if (layout[id]) layout[id] = { ...layout[id], device: d };
+    saveCfg({ device: d, layout });
+    send(ids, { t: "device", ...d });
+    toast(t("dev.sent", { count: ids.length }));
     if (close) closeDialog();
   };
   return (

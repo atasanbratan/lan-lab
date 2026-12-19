@@ -182,6 +182,11 @@ fn on_state(app: &AppHandle, state: Value) {
             st.vrx.set_channel(ch as u8);
             st.vtx.set_channel(ch as u8);
         }
+        // send our media out the card the teacher is on, not the default route (e.g. a USB modem)
+        if let Some(ip) = teacher["ip"].as_str().and_then(|i| i.parse().ok()).and_then(net::ip_toward) {
+            st.audio.set_iface(ip);
+            st.vtx.set_iface(ip);
+        }
         if let Some(t) = app.tray_by_id("tray") {
             t.set_tooltip(Some(tip(&teacher))).ok();
         }
@@ -494,6 +499,8 @@ fn list_study() -> Vec<Value> {
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_none_or(|x| x != "part"))
+        // Office lock files (~$x.docx) and dot files are not study material
+        .filter(|e| !e.file_name().to_string_lossy().starts_with(['~', '.']))
         .map(|e| json!({"name": e.file_name().to_string_lossy(), "path": e.path()}))
         .collect()
 }
@@ -606,6 +613,8 @@ async fn quit(app: AppHandle, admin: String) -> Res<()> {
 fn main() {
     diag::init_log(&log_path(), 1 << 20);
     logln!("LanLab Student agent {} starting", labcore::VERSION);
+    // a web filter left on by a crash would leave the student without internet
+    std::thread::spawn(sys::reset_url_filter);
     // the real channel comes with the teacher (service state)
     let ch = 1;
     let ip = net::primary_ip();
@@ -706,3 +715,6 @@ fn main() {
 
 /// Handle for the video thread, which starts before the Tauri app exists.
 static APP: std::sync::LazyLock<Arc<Mutex<Option<AppHandle>>>> = std::sync::LazyLock::new(Arc::default);
+
+#[cfg(test)]
+mod tests;

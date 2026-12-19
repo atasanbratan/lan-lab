@@ -92,7 +92,7 @@ export async function lockInput(on: boolean) {
 export async function lockScreen(on: boolean) {
   const ids = targets();
   const s = st().cfg!.settings;
-  await send(ids, on ? { t: "view", v: "lock", text: s.lockText || t("tb.lockText"), image: s.lockImage || "" } : { t: "view", v: "none" });
+  await send(ids, on ? { t: "view", v: "lock", text: s.lockText || "", image: s.lockImage || "" } : { t: "view", v: "none" });
   await send(ids, { t: "lock_input", kb: on && s.lockKb !== false, mouse: on && s.lockMouse !== false });
   ids.forEach((id) => S.set((x) => ({ students: { ...x.students, [id]: { ...x.students[id], locked: on } } })));
 }

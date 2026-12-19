@@ -1,7 +1,9 @@
 //! Spec §1.3 / §5.3: beacon v2 parsing and channel choice (`labcore::net`).
 //! `listen_beacons` is not tested here: it binds the real DISCOVERY_PORT and would be flaky on CI.
 
-use labcore::net::{pick_free_channel, Beacon};
+use std::net::Ipv4Addr;
+
+use labcore::net::{one_per_kid, pick_free_channel, Beacon};
 
 const EXAMPLE: &str = r#"{"lanlab":2,"ch":7,"room":"Lab 3","teacher":"Ms. Carter","course":"English B1","port":47812,"http":47813,"kid":"0123456789abcdef","pairing":false}"#;
 const OWN: &str = "aaaaaaaaaaaaaaaa";
@@ -132,6 +134,44 @@ fn free_channel_stays_in_range_when_crowded() {
         let c = pick_free_channel(&all, OWN, pref);
         assert!((1..=250).contains(&c), "got channel {c} with preferred {pref:?}");
     }
+}
+
+fn ip(last: u8) -> Ipv4Addr {
+    Ipv4Addr::new(10, 255, 11, last)
+}
+
+#[test]
+fn one_per_kid_keeps_first_address_of_a_teacher() {
+    // teacher PC on two subnets the student also shares
+    let mut seen = vec![(ip(5), beacon(7, "k1")), (Ipv4Addr::new(172, 16, 16, 5), beacon(7, "k1"))];
+    one_per_kid(&mut seen);
+    assert_eq!(seen, vec![(ip(5), beacon(7, "k1"))]);
+}
+
+#[test]
+fn one_per_kid_keeps_distinct_teachers_in_order() {
+    let original = vec![(ip(3), beacon(3, "k3")), (ip(1), beacon(1, "k1")), (ip(2), beacon(2, "k2"))];
+    let mut seen = original.clone();
+    one_per_kid(&mut seen);
+    assert_eq!(seen, original);
+}
+
+#[test]
+fn one_per_kid_leaves_empty_empty() {
+    let mut seen = Vec::new();
+    one_per_kid(&mut seen);
+    assert!(seen.is_empty());
+}
+
+#[test]
+fn one_per_kid_after_pairing_sort_keeps_pairing_entry() {
+    // same ordering as studentd's rooms(): pairing beacons first, then one per kid
+    let mut pairing = beacon(7, "k1");
+    pairing.pairing = true;
+    let mut seen = vec![(ip(5), beacon(7, "k1")), (ip(6), beacon(9, "k2")), (Ipv4Addr::new(172, 16, 16, 5), pairing.clone())];
+    seen.sort_by_key(|(_, b)| !b.pairing);
+    one_per_kid(&mut seen);
+    assert_eq!(seen, vec![(Ipv4Addr::new(172, 16, 16, 5), pairing), (ip(6), beacon(9, "k2"))]);
 }
 
 #[test]

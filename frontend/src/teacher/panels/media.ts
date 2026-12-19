@@ -2,7 +2,7 @@
 import { useEffect, useRef } from "react";
 import { mediaFilter, baseName, pickFile } from "../../shared/tauri";
 import { toastErr } from "../../shared/ui";
-import { lanUrl, localUrl, send, share } from "../state";
+import { localUrl, send, share } from "../state";
 import { t } from "../../shared/i18n";
 
 export type MediaFile = { name: string; path: string; url: string };
@@ -19,7 +19,8 @@ export async function chooseMedia(): Promise<MediaFile | null> {
 }
 
 export const teacherSrc = (m: MediaFile | null) => (m ? localUrl(m.url) : undefined);
-export const studentSrc = (m: MediaFile) => lanUrl(m.url);
+// a path: each student adds the teacher address it reached, which may not be our default-route address
+export const studentSrc = (m: MediaFile) => m.url;
 
 /**
  * While `active`, mirror play/pause/seek of the teacher's element to `ids` and

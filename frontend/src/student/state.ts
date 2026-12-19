@@ -4,6 +4,13 @@ import { invoke, listen } from "../shared/tauri";
 import { toast } from "../shared/ui";
 import { t } from "../shared/i18n";
 
+/** Start recording the mic to a file; on failure tell the student why and return null. */
+export const recStart = (name: string) =>
+  invoke<string>("rec_start", { name }).catch((e) => (toast(/no microphone/.test(String(e)) ? t("err.noMic") : String(e), true), null));
+
+/** The teacher's banner in this student's language (older teachers send only the text). */
+export const bannerOf = (m: Msg): string => (m.bannerKey ? t(m.bannerKey, m.bannerVars) : m.banner ?? "");
+
 export type Msg = { t?: string; [k: string]: any };
 export type Teacher = { name: string; course: string; ip: string; http: number; ch?: number } | null;
 /** State of the LanLab service (lanlab-studentd). */
@@ -102,7 +109,7 @@ function onCmd(m: Msg) {
       set((s) => ({ lastMedia: { ...(s.lastMedia ?? {}), ...m } }));
       break;
     case "status":
-      set((s) => ({ status: { ...s.status, ...("banner" in m ? { banner: m.banner } : {}), ...("group" in m ? { group: m.group, members: m.members ?? [] } : {}) } }));
+      set((s) => ({ status: { ...s.status, ...("banner" in m ? { banner: bannerOf(m) } : {}), ...("group" in m ? { group: m.group, members: m.members ?? [] } : {}) } }));
       break;
     case "chat":
       set((s) => ({ chat: [...s.chat, { me: false, from: m.from ?? t("dl.teacher"), text: m.text, ts: Date.now() }], chatOpen: true }));

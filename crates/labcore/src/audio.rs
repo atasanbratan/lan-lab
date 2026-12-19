@@ -81,6 +81,7 @@ struct Inner {
     mic_gain: AtomicU32,
     spk_gain: AtomicU32,
     level: AtomicU32,
+    mic_ok: std::sync::atomic::AtomicBool,
     seq: AtomicU32,
     rec: Mutex<Option<hound::WavWriter<BufWriter<std::fs::File>>>>,
 }
@@ -88,6 +89,8 @@ struct Inner {
 enum Ctl {
     Input(Option<String>),
     Output(Option<String>),
+    /// reopen the devices as they are (a mic plugged in after start)
+    Retry,
 }
 
 pub struct Audio {
@@ -289,6 +292,10 @@ fn open(inner: &Arc<Inner>, input: bool, name: Option<&str>) -> Result<cpal::Str
 }
 
 impl Audio {
+    pub fn set_iface(&self, ip: Ipv4Addr) {
+        crate::net::set_send_iface(&self.inner.tx, ip);
+    }
+
     /// `key` authenticates every packet sent and received (shared with the video engines).
     pub fn new(channel: u8, iface: Ipv4Addr, key: crate::net::MediaKey) -> Result<Self> {
         let rx = crate::net::mcast_socket(crate::AUDIO_PORT, iface)?;
@@ -306,6 +313,7 @@ impl Audio {
             level: AtomicU32::new(0),
             seq: AtomicU32::new(0),
             rec: Mutex::new(None),
+            mic_ok: Default::default(),
         });
         std::thread::spawn({
             let i = inner.clone();
@@ -319,10 +327,12 @@ impl Audio {
                 let (mut i_name, mut o_name) = (None::<String>, None::<String>);
                 loop {
                     let _i = open(&inner, true, i_name.as_deref()).map_err(|e| crate::logln!("mic: {e}")).ok();
+                    inner.mic_ok.store(_i.is_some(), Ordering::Relaxed);
                     let _o = open(&inner, false, o_name.as_deref()).map_err(|e| crate::logln!("speaker: {e}")).ok();
                     match crx.recv() {
                         Ok(Ctl::Input(n)) => i_name = n,
                         Ok(Ctl::Output(n)) => o_name = n,
+                        Ok(Ctl::Retry) => {}
                         Err(_) => return,
                     }
                 }
@@ -389,7 +399,15 @@ impl Audio {
     }
 
     /// Start recording this machine's microphone (after gain) to a 16 kHz mono WAV.
+    /// Fails when no microphone is open, so an answer is never silently an empty file.
     pub fn record_start(&self, path: &std::path::Path) -> Result<()> {
+        if !self.inner.mic_ok.load(Ordering::Relaxed) {
+            self.ctl.lock().unwrap().send(Ctl::Retry).ok();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if !self.inner.mic_ok.load(Ordering::Relaxed) {
+                return Err(anyhow!("no microphone"));
+            }
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }

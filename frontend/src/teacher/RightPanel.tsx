@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, ChevronDown, Eye, EyeOff, FolderUp, Highlighter, LayoutGrid, Megaphone, Mic, MonitorPlay, MousePointer2, Play, Power,
   Settings2, Terminal, UserCheck, Volume2, Wrench,
@@ -125,8 +125,14 @@ function Dock() {
   );
 }
 
+/** Panels whose activity keeps running while the teacher opens another tool: once opened they stay mounted, only hidden,
+ *  so coming back still shows their Stop button (unmounting lost the "live" state while students kept playing). */
+const KEEP = { multi: MultiPanel, interpret: InterpretPanel, roleplay: RolePlayPanel } as Record<string, () => ReactNode>;
+
 export function RightPanel() {
   const panel = S.use((s) => s.panel);
+  const opened = useRef(new Set<string>());
+  if (KEEP[panel]) opened.current.add(panel);
   const view = S.use((s) => s.view);
   const setView = (v: StageView) => set({ view: v });
   return (
@@ -151,9 +157,7 @@ export function RightPanel() {
       <div className="side-body">
         {panel === "functions" && <Functions />}
         {panel === "monitor" && <MonitorPanel />}
-        {panel === "multi" && <MultiPanel />}
-        {panel === "interpret" && <InterpretPanel />}
-        {panel === "roleplay" && <RolePlayPanel />}
+        {[...opened.current].map((k) => { const P = KEEP[k]; return <div key={k} style={{ display: panel === k ? "contents" : "none" }}><P /></div>; })}
         {panel === "groupchat" && <GroupChatPanel />}
         {panel === "topic" && <TopicPanel />}
         {panel === "groupteach" && <GroupTeachPanel />}

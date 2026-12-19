@@ -4,6 +4,9 @@ import { toast, toastErr } from "../shared/ui";
 import { G, routesFor, type Voice } from "./logic/routes.ts";
 import { t } from "../shared/i18n";
 
+/** A student banner: the key goes along so each student shows it in its own language; `banner` is for older students. */
+export const tBanner = (key: string, vars?: Record<string, string | number>) => ({ banner: t(key, vars), bannerKey: key, bannerVars: vars });
+
 export { G, type Voice };
 
 export interface StudentInfo {
@@ -41,7 +44,7 @@ export interface Cfg {
   room: string; channel: number; teacher: string; course: string;
   accounts: { name: string; desc: string; perms: string | string[]; disabled: boolean }[];
   settings: Record<string, any>;
-  layout: Record<string, { x: number; y: number; nick?: string }>;
+  layout: Record<string, { x: number; y: number; nick?: string; device?: Cfg["device"] }>;
   groups: { name: string; members: string[]; leader?: string; perms?: string[] }[];
   commands: { name: string; path: string; args: string }[];
   urls: string[];
@@ -104,6 +107,7 @@ export function targets(requireSel = false): string[] {
 }
 
 export async function send(ids: string[] | "all", msg: Record<string, unknown>) {
+  if (ids !== "all" && !ids.length) return; // the service reads [] as everyone: "the others" in a one-student class would reach that student too
   try {
     const r = await invoke<{ reached: number; skipped: number; warning?: string }>("send", { ids: ids === "all" ? [] : ids, msg });
     if (r?.warning) toast(r.warning, true);
@@ -151,7 +155,7 @@ export async function startScreen(full = true) {
   await invoke("cast_start", { group: G.CLASS, fps: s.castFps ?? 6, maxW: s.castWidth ?? 1600, quality: s.castQuality ?? 60, monitor: s.castMonitor ?? 0 }).catch(toastErr);
   const ids = targets();
   await send(ids, { t: "video", groups: [G.CLASS] });
-  await send(ids, { t: "view", v: "screen", g: G.CLASS, full: s.castWindowed ? false : full, lock: !!s.castLockInput, title: t("hub.teacherScreen") });
+  await send(ids, { t: "view", v: "screen", g: G.CLASS, full: s.castWindowed ? false : full, lock: !!s.castLockInput });
   if (s.castLockInput) await send(ids, { t: "lock_input", kb: true, mouse: true });
   set({ cast: "screen" });
   if (s.castWithVoice) setVoice({ kind: "broadcast" });
@@ -183,9 +187,6 @@ export function openDialog(id: string, props?: any) {
 export const closeDialog = () => set({ dialog: null });
 
 /** Student URL for a teacher media-server path. */
-export function lanUrl(path: string) {
-  return `http://${st().session?.ip ?? "127.0.0.1"}:47813${path}`;
-}
 export const localUrl = (path: string) => `http://127.0.0.1:47813${path}`;
 
 export async function share(path: string): Promise<string> {

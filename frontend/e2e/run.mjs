@@ -1064,6 +1064,556 @@ async function main() {
       await waitFor(btn("Play to students"), "stopped");
       item('"Stop" while acting sends an empty status banner to the actors', (await cleared(c0)) === 1, `${await cleared(c0)} clearing send(s)`);
     });
+
+    // regression (Windows WebView2): a grid-placed 720p video grew the player's screen and covered the transport bar
+    await runCase("19 video dialog: a 720p clip leaves Play clickable", async () => {
+      await teacher();
+      await evaluate(pickClip);
+      await click(tool("Video"));
+      const open = `document.querySelector('.player .bar button[title="Open"]')`;
+      await waitFor(open, "video dialog");
+      await click(open);
+      await waitFor(`document.querySelector(".player video")`, "video element");
+      // the mock serves no media files (and headless MediaRecorder writes empty WebM): feed the player's <video> the
+      // browser's fake 1280x720 camera, which gives it a real 720px intrinsic height like the clip on the Windows PC
+      const size = await evaluate(`(async () => {
+        const v = document.querySelector(".player video");
+        const meta = new Promise((r, j) => { v.addEventListener("loadedmetadata", r, { once: true }); setTimeout(() => j(new Error("no loadedmetadata, media error " + (v.error && v.error.code))), 5000); });
+        v.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: { exact: 1280 }, height: { exact: 720 } } });
+        await meta;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return v.videoWidth + "x" + v.videoHeight;
+      })()`);
+      const r = await evaluate(`(() => {
+        const v = document.querySelector(".player video"), bar = document.querySelector(".player .bar");
+        const play = [...bar.querySelectorAll("button")].find((b) => b.title === "Play" || b.title === "Pause");
+        const b = play.getBoundingClientRect(), hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+        return { onTop: !!hit && play.contains(hit), hit: hit ? hit.tagName + "." + hit.getAttribute("class") : "nothing", videoBottom: v.getBoundingClientRect().bottom, barTop: bar.getBoundingClientRect().top };
+      })()`);
+      const file = await shot("19 video dialog 720p");
+      item(`clip loaded (${size})`, size === "1280x720", size, file);
+      item("Play button is on top (elementFromPoint)", r.onTop, `hit ${r.hit}`, file);
+      item("video ends above the transport bar", r.videoBottom <= r.barTop + 0.5, `video bottom ${r.videoBottom}, bar top ${r.barTop}`, file);
+    });
+
+    // regression: the service reads ids [] as everyone, so "the others" in a one-student class reached the interpreter
+    await runCase("20 interpretation with one student: the listener view is not broadcast to everyone", async () => {
+      await viewport(1440, 900);
+      await goto("/teacher.html");
+      await waitFor(`${q(".login form button")}`, "login form");
+      await click(q(".login form button"));
+      await waitFor(`document.querySelector(".app .toolbar") && window.__listening("student") > 0`, "main shell");
+      await emit("student", { ev: "join", ...STUDENTS[0] });
+      await waitFor(`document.querySelectorAll(".tile").length === 1`, "1 student tile");
+      await click(q(".tile", 0));
+      await waitFor(`document.querySelectorAll(".tile.sel").length === 1`, "selection");
+      await evaluate(pickClip);
+      await click(tool("Simultaneous translation"));
+      await waitFor(openFile, "interpretation panel");
+      await click(openFile);
+      await waitFor(`document.querySelector(".player video")`, "clip loaded");
+      const c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Interpretation begins"));
+      await waitFor(btn("Stop interpreting"), "interpreting");
+      await sleep(300);
+      const sends = await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send").map((c) => c.args)`);
+      const toInterpreter = sends.filter((a) => JSON.stringify(a.ids) === '["s01"]' && a.msg.v === "media" && a.msg.muted === false);
+      const toAll = sends.filter((a) => a.ids.length === 0 && (a.msg.allowOriginal || a.msg.v === "media"));
+      item("interpreter gets its own media view (ids [s01], not muted)", toInterpreter.length === 1, JSON.stringify(sends.map((a) => [a.ids, a.msg.t, a.msg.v])));
+      item("no listener view sent with ids [] (= everyone)", toAll.length === 0, JSON.stringify(toAll));
+      const c1 = await evaluate(`window.__calls.length`);
+      await click(btn("Stop interpreting"));
+      await waitFor(btn("Interpretation begins"), "stopped");
+      await sleep(200);
+      const stopAll = await evaluate(`window.__calls.slice(${c1}).filter((c) => c.cmd === "send" && c.args.ids.length === 0 && c.args.msg.t === "view" && c.args.msg.v === "none").length`);
+      item('Stop still sends view none to "all" (ids [])', stopAll === 1, `${stopAll} send(s)`);
+    });
+
+    // regression: the <video> ref callback re-muted the clip on every re-render, i.e. on every 2 s media sync
+    await runCase("21 student: 'hear original quietly' survives media syncs", async () => {
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      await emit("cmd", { t: "view", v: "media", url: "/f/t/film.mp4", video: true, muted: true, allowOriginal: true, full: false, title: "x" });
+      await waitFor(`document.querySelector(".s-media video") && document.querySelector(".s-media input[type=checkbox]")`, "media view with the original checkbox");
+      const vid = `(() => { const v = document.querySelector(".s-media video"); return { muted: v.muted, volume: v.volume }; })()`;
+      const box = `document.querySelector(".s-media input[type=checkbox]")`;
+      item("starts muted", (await evaluate(vid)).muted === true, JSON.stringify(await evaluate(vid)));
+      await click(box);
+      await waitFor(`${box}.checked`, "checkbox ticked");
+      for (const pos of [2, 4, 6]) {
+        await emit("cmd", { t: "media", pos, playing: false });
+        await sleep(150);
+      }
+      const on = await evaluate(vid);
+      item("ticked: still unmuted at volume 0.25 after 3 media syncs", on.muted === false && on.volume === 0.25, JSON.stringify(on));
+      await click(box);
+      await waitFor(`!${box}.checked`, "checkbox unticked");
+      await emit("cmd", { t: "media", pos: 8, playing: false });
+      await sleep(150);
+      const off = await evaluate(vid);
+      item("unticked: muted again at full volume", off.muted === true && off.volume === 1, JSON.stringify(off));
+    });
+
+    // regression: a double click on Camera broadcast opened two webcam streams and Stop only ended the second
+    await runCase("22 camera broadcast: a double click opens one stream that Stop ends", async () => {
+      await teacher();
+      // slow the camera down like a real webcam so the second click lands while the first is still opening
+      await evaluate(`(() => { window.__gum = []; const md = navigator.mediaDevices, orig = md.getUserMedia.bind(md);
+        md.getUserMedia = async (c) => { const s = await orig(c); window.__gum.push(s); await new Promise((r) => setTimeout(r, 600)); return s; }; })()`);
+      const p = await evaluate(`(() => { const r = ${tool("Camera broadcast")}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      await clickAt(p.x, p.y);
+      await clickAt(p.x, p.y);
+      await waitFor(`${tool("Camera broadcast")}.classList.contains("on")`, "camera on");
+      await sleep(1000);
+      item("one getUserMedia call for a double click", (await evaluate(`window.__gum.length`)) === 1, `${await evaluate(`window.__gum.length`)} stream(s)`);
+      await click(tool("Camera broadcast"));
+      await waitFor(`!${tool("Camera broadcast")}.classList.contains("on")`, "camera off");
+      await sleep(200);
+      const live = await evaluate(`window.__gum.flatMap((s) => s.getTracks()).filter((t) => t.readyState !== "ended").length`);
+      item("Stop ends every camera track", live === 0, `${live} track(s) still live`);
+    });
+
+    // regression: a released mouse button whose mouseup never arrived left the icon glued to the pointer
+    await runCase("23 student icons: a lost mouseup ends the drag", async () => {
+      await teacher();
+      const tile = q(".tile", 3);
+      const at = () => evaluate(`(() => { const t = ${tile}; return { x: t.offsetLeft, y: t.offsetTop }; })()`);
+      const r = await evaluate(`(() => { const r = ${tile}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      const mouse = (type, x, y, buttons) => cdp.send("Input.dispatchMouseEvent", { type, x, y, buttons, button: type === "mouseMoved" ? (buttons ? "left" : "none") : "left", clickCount: 1 });
+      const p0 = await at();
+      await mouse("mouseMoved", r.x, r.y, 0);
+      await mouse("mousePressed", r.x, r.y, 1);
+      await mouse("mouseMoved", r.x + 40, r.y + 40, 1);
+      await sleep(100);
+      const p1 = await at();
+      item("dragging with the button held moves the icon", p1.x !== p0.x || p1.y !== p0.y, `${JSON.stringify(p0)} → ${JSON.stringify(p1)}`);
+      // the button is up now, but no mouseup was delivered (released outside the window)
+      await mouse("mouseMoved", r.x + 120, r.y + 120, 0);
+      await mouse("mouseMoved", r.x + 200, r.y + 160, 0);
+      await sleep(100);
+      const p2 = await at();
+      item("moving with no button pressed leaves the icon where it was dropped", p2.x === p1.x && p2.y === p1.y, `${JSON.stringify(p1)} → ${JSON.stringify(p2)}`, await shot("23 after lost mouseup"));
+      await mouse("mouseReleased", r.x + 200, r.y + 160, 0);
+    });
+
+    await runCase("24 multi broadcast: titles, Teacher join, autoplay, wrapping, state survives a panel switch", async () => {
+      await teacher(); // s03 selected
+      await evaluate(pickClip);
+      await click(tool("Multi Broadcast"));
+      const card = (i) => `document.querySelectorAll(".side-body .card")[${i}]`;
+      await waitFor(btn("Browse", card(1)), "multi broadcast panel");
+      // only group 2 gets a file and a student; group 1 stays empty
+      await click(btn("Browse", card(1)));
+      await waitFor(`${card(1)}.textContent.includes("clip.mp4")`, "group 2 file");
+      await click(btn("Specify students", card(1)));
+      await waitFor(`${card(1)}.textContent.includes("1 student")`, "group 2 student");
+      const c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Start broadcasting"));
+      await waitFor(btn("Stop broadcasting"), "live");
+      await sleep(300);
+      const views = await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && c.args.msg?.v === "media").map((c) => [c.args.ids, c.args.msg.title])`);
+      item('group 2 is titled "Group 2" (its own number), empty groups get nothing', views.length === 1 && views[0][1] === "Group 2: clip.mp4" && JSON.stringify(views[0][0]) === '["s03"]', JSON.stringify(views));
+      const joins = await evaluate(`[...document.querySelectorAll(".side-body .card")].map((c) => !!${btn("Teacher join", "c")})`);
+      item('"Teacher join" only on the group with a file', JSON.stringify(joins) === "[false,true,false,false]", JSON.stringify(joins));
+      const auto = await evaluate(`(() => { const v = ${card(1)}.querySelector("video"); return v ? v.autoplay : "no video"; })()`);
+      item("the teacher's group player autoplays while live", auto === true, String(auto));
+      const out = await evaluate(`(() => { const c = ${card(1)}, r = c.getBoundingClientRect();
+        return [...c.querySelectorAll("button")].filter((b) => b.getBoundingClientRect().right > r.right + 0.5).map((b) => b.textContent.trim()); })()`);
+      item("the group's buttons wrap inside the card", out.length === 0, `outside: ${out.join(", ")}`, await shot("24 multi live"));
+      await click(`document.querySelector(".side-head button[title='Back to functions']")`);
+      await waitFor(`!${btn("Stop broadcasting")}?.offsetParent`, "functions panel");
+      await click(tool("Multi Broadcast"));
+      await sleep(300);
+      const back = await evaluate(`(() => { const b = ${btn("Stop broadcasting")}; return !!b && !!b.offsetParent; })()`);
+      item("back on the panel it still shows Stop broadcasting", back, "", await shot("24 multi reopened"));
+      if (back) await click(btn("Stop broadcasting"));
+    });
+
+    // regression: with no microphone the exercise answer button did nothing at all, other views showed the raw backend error
+    await runCase("25 student: no microphone shows a translated toast", async () => {
+      const recIn = async (lang, cmd, label, wait) => {
+        await viewport(1024, 700);
+        await goto("/student.html", { svc: "paired", noMic: true, lang });
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        await emit("cmd", cmd);
+        await waitFor(`${wait} && ${btn(label)}`, `"${label}" button`);
+        await click(btn(label));
+        await sleep(400);
+        return evaluate(`window.__toasts`);
+      };
+      const EN = "(error) No microphone found — plug one in and try again", RU = "(error) Микрофон не найден — подключите его и попробуйте снова";
+      let t = await recIn("en-US", { t: "quiz", kind: "oral", text: "Say it" }, "Record answer", `document.querySelector(".s-modal")`);
+      item("exercise (oral quiz): English toast", t.includes(EN), JSON.stringify(t));
+      t = await recIn("ru-RU", { t: "view", v: "repeat", url: "/f/t/lesson.mp3", name: "lesson.mp3" }, "Записать свой голос", `document.querySelector(".s-practice")`);
+      item("repeat view: Russian toast", t.includes(RU), JSON.stringify(t));
+      t = await recIn("en-US", { t: "view", v: "exam", paper: PAPER, title: "Unit 3", slot: "A", endsAt: Date.now() + 600000, minSubmitAt: 0 }, "Record answer", `document.querySelector(".s-exam .paper .q")`);
+      item("exam oral question: English toast", t.includes(EN), JSON.stringify(t), await shot("25 exam no mic"));
+    });
+
+    // regression: banners and the lock text were translated on the teacher, so a Russian student read the English teacher's language
+    await runCase("26 teacher in English, student in Russian: banners and lock text in Russian", async () => {
+      const RU = JSON.parse(readFileSync(join(FRONT, "src/locales/ru.json"), "utf8"));
+      const sent = (c0, f) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && (${f})(c.args)).map((c) => c.args.msg)`);
+      // --- teacher (English): capture what goes to the students
+      await teacher(); // s03 selected
+      // interpretation and role play stay mounted (hidden) once opened: look only at the visible panel
+      const vis = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].find((e) => e.offsetParent)`;
+      const openFile = vis('.player button[title="Open file"]'), video = vis(".player video");
+      await evaluate(pickClip);
+      await click(tool("Simultaneous translation"));
+      await waitFor(openFile, "interpretation panel");
+      await click(openFile);
+      await waitFor(video, "clip loaded");
+      let c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Interpretation begins"));
+      await waitFor(btn("Stop interpreting"), "interpreting");
+      await sleep(300);
+      const [interp] = await sent(c0, `(a) => JSON.stringify(a.ids) === '["s03"]' && a.msg.v === "media"`);
+      const [listener] = await sent(c0, `(a) => !a.ids.includes("s03") && a.msg.v === "media"`);
+      await click(btn("Stop interpreting"));
+      await waitFor(btn("Interpretation begins"), "stopped");
+      await click(tool("Role playing"));
+      await waitFor(openFile, "role playing panel");
+      await click(openFile);
+      await waitFor(video, "role play clip");
+      await click(btn("Play to students"));
+      await waitFor(btn("Start role play"), "playing");
+      c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Start role play"));
+      await waitFor(btn("Stop role play"), "acting");
+      const [turn] = await sent(c0, `(a) => a.msg.t === "status" && !!a.msg.banner`);
+      await click(btn("Stop role play"));
+      c0 = await evaluate(`window.__calls.length`);
+      await click(tool("Tools"));
+      await waitFor(`${btn("Lock screen")}`, "Tools menu");
+      await sleep(150);
+      await click(btn("Lock screen"));
+      await sleep(300);
+      const [lock] = await sent(c0, `(a) => a.msg.v === "lock"`);
+      item("teacher sent the interpreter, listener, role play and lock messages", !!(interp && listener && turn && lock), JSON.stringify({ interp: !!interp, listener: !!listener, turn: !!turn, lock: !!lock }));
+      // --- the same messages on a student whose UI is Russian
+      const show = async (msgs, sel) => {
+        await viewport(1024, 700);
+        await goto("/student.html", { svc: "paired", lang: "ru-RU" });
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        for (const m of msgs) await emit("cmd", m);
+        await waitFor(`document.querySelector(${JSON.stringify(sel)})`, sel);
+        await sleep(200);
+        return evaluate(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((e) => e.textContent).join(" | ")`);
+      };
+      const has = (txt, want) => item(`ru student shows "${want}"`, txt.includes(want), txt);
+      if (interp) has(await show([interp], ".s-banner"), RU["ip.please"]);
+      if (listener) has(await show([listener], ".s-banner"), RU["ip.interpreterIs"].replace("{name}", "Student 03"));
+      if (turn) has(await show([turn], ".s-banner"), RU["rpl.yourTurn"]);
+      if (lock) has(await show([lock], ".s-lock .text"), RU["tb.lockText"]);
+      await shot("26 ru student lock");
+    });
+
+    // regression: the player's screen kept min-height 120px, so a ~90px audio player clipped its whole control bar
+    await runCase("27 small media player (height 96) shows its control bar", async () => {
+      await teacher(); // s03 selected
+      await evaluate(pickClip);
+      await click(tool("Multi Broadcast"));
+      const card = `document.querySelectorAll(".side-body .card")[0]`;
+      await waitFor(btn("Browse", card), "multi broadcast panel");
+      await click(btn("Browse", card));
+      await waitFor(`${card}.textContent.includes("clip.mp4")`, "group 1 file");
+      await click(btn("Specify students", card));
+      await click(btn("Start broadcasting"));
+      await waitFor(`${card}.querySelector(".player .bar")`, "live group player"); // the live, non-preview player is 96px tall
+      const r = await evaluate(`(() => { const p = ${card}.querySelector(".player"), b = p.querySelector(".bar"), pr = p.getBoundingClientRect(), br = b.getBoundingClientRect();
+        return { player: [Math.round(pr.top), Math.round(pr.bottom)], bar: [Math.round(br.top), Math.round(br.bottom)], barH: br.height }; })()`);
+      item("the control bar is inside the player box and not squashed", r.bar[1] <= r.player[1] + 0.5 && r.barH > 20, JSON.stringify(r), await shot("27 small player"));
+      await click(btn("Stop broadcasting"));
+    });
+
+    // regression: students the teacher logged out (Tools › Student logout) still counted as "Logged in"
+    await runCase("28 status bar: Student logout lowers the Logged in count", async () => {
+      await teacher(); // s03 selected
+      for (const id of ["s03", "s04"]) await emit("msg", { id, msg: { t: "login", name: `Name ${id}`, sid: "7" } });
+      const logged = `document.querySelector(".status").textContent.replace(/\\s+/g, " ").match(/Logged in (\\d+)/)?.[1]`;
+      await waitFor(`${logged} === "2"`, "2 logged in");
+      item("two students signed in → Logged in 2", true);
+      await click(tool("Tools"));
+      await waitFor(btn("Student logout"), "Tools menu");
+      await sleep(150);
+      await click(btn("Student logout"));
+      await sleep(400);
+      const n = await evaluate(logged);
+      item("after Student logout of one of them → Logged in 1", n === "1", `Logged in ${n}`, await shot("28 status after logout"));
+    });
+
+    // regression: every roll call / sign-in form went back to the computer name and an empty ID
+    await runCase("29 student: roll call and sign-in remember the name and ID", async () => {
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      const form = (label) => `[...document.querySelectorAll("form")].find((f) => [...f.querySelectorAll("button")].some((b) => b.textContent.trim() === ${JSON.stringify(label)}))`;
+      const fields = (label) => evaluate(`[...${form(label)}.querySelectorAll("input")].map((i) => i.value)`);
+      await emit("cmd", { t: "rollcall", secs: 60 });
+      await waitFor(form("I'm here"), "roll call form");
+      item("first roll call starts from the computer name", JSON.stringify(await fields("I'm here")) === '["PC-01",""]', JSON.stringify(await fields("I'm here")));
+      await evaluate(`(() => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        [...${form("I'm here")}.querySelectorAll("input")].forEach((i, k) => { set.call(i, ["Anna Petrova", "42"][k]); i.dispatchEvent(new Event("input", { bubbles: true })); }); })()`);
+      await click(btn("I'm here"));
+      await waitFor(`!${form("I'm here")}`, "roll call closed");
+      await emit("cmd", { t: "rollcall", secs: 60 });
+      await waitFor(form("I'm here"), "second roll call");
+      await sleep(150);
+      const again = await fields("I'm here");
+      item("the next roll call is prefilled with what was entered", JSON.stringify(again) === '["Anna Petrova","42"]', JSON.stringify(again));
+      await click(btn("I'm here"));
+      await waitFor(`!${form("I'm here")}`, "roll call closed");
+      await emit("cmd", { t: "logon_prompt" });
+      await waitFor(form("Sign in"), "sign-in form");
+      await sleep(150);
+      const logon = await fields("Sign in");
+      item("the sign-in form is prefilled too", JSON.stringify(logon) === '["Anna Petrova","42"]', JSON.stringify(logon), await shot("29 sign-in prefilled"));
+    });
+
+    // regression: the camera's view title was sent already translated, so a Russian student read "Teacher's camera"
+    await runCase("30 teacher in English, student in Russian: camera and screen titles in Russian", async () => {
+      const RU = JSON.parse(readFileSync(join(FRONT, "src/locales/ru.json"), "utf8"));
+      const views = (c0) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && c.args.msg?.t === "view" && c.args.msg.v === "screen").map((c) => ({ ids: c.args.ids, msg: c.args.msg }))`);
+      // --- teacher (English)
+      await teacher(); // s03 selected
+      let c0 = await evaluate(`window.__calls.length`);
+      await click(tool("Camera broadcast"));
+      await waitFor(`${tool("Camera broadcast")}.classList.contains("on")`, "camera on");
+      await sleep(300);
+      const [cam] = await views(c0);
+      // a student that rejoins during the camera cast gets the camera view again
+      c0 = await evaluate(`window.__calls.length`);
+      await emit("student", { ev: "leave", id: "s05" });
+      await sleep(200);
+      await emit("student", { ev: "join", ...STUDENTS[4] });
+      await sleep(500);
+      const rejoin = (await views(c0)).find((v) => JSON.stringify(v.ids) === '["s05"]');
+      await click(tool("Camera broadcast"));
+      await waitFor(`!${tool("Camera broadcast")}.classList.contains("on")`, "camera off");
+      c0 = await evaluate(`window.__calls.length`);
+      await click(tool("Screen Broadcast"));
+      await sleep(1500);
+      const [scr] = await views(c0);
+      if (scr) await click(tool("Stop"));
+      item("teacher sent the camera, rejoin and screen views", !!(cam && rejoin && scr), JSON.stringify({ cam: cam?.msg, rejoin: rejoin?.msg, scr: scr?.msg }));
+      item("a rejoining student gets the camera windowed, not full screen", rejoin?.msg.full === false, JSON.stringify(rejoin?.msg));
+      // --- the same views on a student whose UI is Russian
+      const title = async (msg) => {
+        await viewport(1024, 700);
+        await goto("/student.html", { svc: "paired", lang: "ru-RU" });
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        await emit("cmd", msg);
+        await waitFor(`document.querySelector(".s-screen")`, "screen view");
+        await sleep(200);
+        return evaluate(`document.querySelector(".s-title")?.textContent ?? "(no title)"`);
+      };
+      for (const [label, v, want] of [["camera", cam, RU["cam.title"]], ["camera after rejoin", rejoin, RU["cam.title"]], ["screen broadcast", scr, RU["hub.teacherScreen"]]]) {
+        if (!v) continue;
+        const got = await title({ ...v.msg, full: false }); // the screen cast goes full screen by default: show it windowed to see its title
+        item(`ru student, ${label}: title "${want}"`, got === want, got);
+      }
+      await shot("30 ru student screen title");
+    });
+
+    // regressions: Exam begins without a question file started recording in silence; default texts went in the teacher's
+    // language; a test record during an exam reused the exam's recorder ("Recording…" of the exam, nothing uploaded)
+    await runCase("31 oral exam: no-file guard, texts in the student's language, a test record gets its own recorder", async () => {
+      const RU = JSON.parse(readFileSync(join(FRONT, "src/locales/ru.json"), "utf8"));
+      const orals = (c0) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && c.args.msg?.v === "oral").map((c) => c.args.msg)`);
+      const dlg = `document.querySelector("[role=dialog]")`;
+      // --- teacher (English)
+      await teacher();
+      await click(tool("Oral Exam"));
+      await waitFor(btn("Exam begins", dlg), "Oral Exam dialog");
+      let c0 = await evaluate(`window.__calls.length`);
+      const t0 = await evaluate(`window.__toasts.length`);
+      await click(btn("Exam begins", dlg)); // source "Media file", no file picked
+      await sleep(400);
+      const warn = await evaluate(`window.__toasts.slice(${t0})`);
+      item('"Exam begins" with no media file shows the pick-a-file toast', warn.some((x) => x.startsWith("(error) Choose the question's media file first")), JSON.stringify(warn));
+      item("…and sends no oral view", (await orals(c0)).length === 0, JSON.stringify(await orals(c0)));
+      item("…and stays ready to begin", await evaluate(`!!${btn("Exam begins", dlg)}`));
+      c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Test record", dlg));
+      await sleep(300);
+      const [test] = await orals(c0);
+      await click(`[...${dlg}.querySelectorAll("label.check")].find((l) => l.textContent.includes("Teacher's voice")).querySelector("input")`);
+      c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Exam begins", dlg));
+      await waitFor(btn("End and collect", dlg), "exam live");
+      const [exam] = await orals(c0);
+      await click(btn("End and collect", dlg));
+      await waitFor(btn("Exam begins", dlg), "exam ended");
+      await evaluate(`(() => { const ta = [...${dlg}.querySelectorAll("textarea")][0], set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+        set.call(ta, "Describe your favourite hobby."); ta.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+      c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Exam begins", dlg));
+      await waitFor(btn("End and collect", dlg), "second exam live");
+      const [custom] = await orals(c0);
+      await click(btn("End and collect", dlg));
+      item("teacher sent the test, default exam and custom exam views", !!(test && exam && custom), JSON.stringify({ test, exam, custom }));
+      if (!(test && exam && custom)) return;
+      // --- the same views on a student whose UI is Russian
+      const fresh = async () => {
+        await viewport(1024, 700);
+        await goto("/student.html", { svc: "paired", lang: "ru-RU" });
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      };
+      const card = `document.querySelector(".s-oral .s-card")?.innerText ?? ""`;
+      const show = async (msg) => (await fresh(), await emit("cmd", msg), await waitFor(`document.querySelector(".s-oral")`, "oral view"), await sleep(200), evaluate(card));
+      let txt = await show(test);
+      item("ru student, test record: Russian tip and sentence", txt.includes(RU["oe.testTip"]) && txt.includes(RU["oe.sentenceDefault"]), txt);
+      txt = await show(exam);
+      item("ru student, exam with the default tip: Russian tip", txt.includes(RU["oe.tipDefault"]), txt);
+      txt = await show(custom);
+      item("ru student, exam with a custom tip: shown as typed", txt.includes("Describe your favourite hobby."), txt);
+      // the exam is recording; then the teacher sends a test record
+      await fresh();
+      c0 = await evaluate(`window.__calls.length`);
+      await emit("cmd", exam);
+      await waitFor(`document.querySelector(".s-oral") && document.querySelector(".s-oral").innerText.includes(${JSON.stringify(RU["sv.recording"])})`, "exam recording");
+      item("exam view starts recording (rec_start)", (await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "rec_start").length`)) === 1);
+      await emit("cmd", test);
+      await waitFor(`document.querySelector(".s-oral")?.innerText.includes(${JSON.stringify(RU["sv.micTest"])})`, "mic test view");
+      await sleep(300);
+      const s = await evaluate(`(() => { const o = document.querySelector(".s-oral"); return { recording: o.innerText.includes(${JSON.stringify(RU["sv.recording"])}), record: [...o.querySelectorAll("button")].some((b) => b.textContent.trim() === ${JSON.stringify(RU["rp.record"])}) }; })()`);
+      item("a test record during the exam shows its own Record button, not the exam's Recording…", s.record && !s.recording, JSON.stringify(s), await shot("31 ru test record after exam"));
+    });
+
+    // regression: media urls carried the teacher's default-route address (login ip 192.168.1.10 in the mock), unreachable
+    // from a student on the teacher's other network; now they are paths the student resolves against the teacher it reached
+    await runCase("32 media urls are paths the student resolves against its own teacher address", async () => {
+      const isPath = (u) => typeof u === "string" && u.startsWith("/f/") && !/^[a-z]+:|\/\//i.test(u);
+      const sent = (c0, f) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && (${f})(c.args.msg)).map((c) => c.args.msg)`);
+      const dlg = `document.querySelector("[role=dialog]")`;
+      await teacher(); // s03 selected
+      await evaluate(pickClip);
+      // oral exam with a question file
+      await click(tool("Oral Exam"));
+      await waitFor(btn("Exam begins", dlg), "Oral Exam dialog");
+      await click(`${dlg}.querySelector('.player button[title="Open"]')`);
+      await sleep(400);
+      let c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Exam begins", dlg));
+      await waitFor(btn("End and collect", dlg), "exam live");
+      const [oral] = await sent(c0, `(m) => m.v === "oral"`);
+      await click(btn("End and collect", dlg));
+      await closeAll();
+      item("oral exam question url is a bare /f/ path", isPath(oral?.url), JSON.stringify(oral?.url));
+      // self-learning materials
+      await click(tool("Self-learning"));
+      await waitFor(btn("Add materials", dlg), "Self-learning dialog");
+      await click(btn("Add materials", dlg));
+      await waitFor(`${dlg}.textContent.includes("clip.mp4")`, "material added");
+      c0 = await evaluate(`window.__calls.length`);
+      await click(`[...${dlg}.querySelectorAll("button")].find((b) => /^Start for/.test(b.textContent.trim()))`);
+      await sleep(400);
+      const [study] = await sent(c0, `(m) => m.v === "study"`);
+      await closeAll();
+      item("self-learning item url is a bare /f/ path", isPath(study?.items?.[0]?.url), JSON.stringify(study?.items));
+      // media to a group (Multi Broadcast uses the same studentSrc as video/media)
+      await click(tool("Multi Broadcast"));
+      const card = `document.querySelectorAll(".side-body .card")[0]`;
+      await waitFor(btn("Browse", card), "multi broadcast panel");
+      await click(btn("Browse", card));
+      await waitFor(`${card}.textContent.includes("clip.mp4")`, "group file");
+      await click(btn("Specify students", card));
+      c0 = await evaluate(`window.__calls.length`);
+      await click(btn("Start broadcasting"));
+      await waitFor(btn("Stop broadcasting"), "live");
+      const [media] = await sent(c0, `(m) => m.v === "media"`);
+      await click(btn("Stop broadcasting"));
+      item("media view url is a bare /f/ path", isPath(media?.url), JSON.stringify(media?.url));
+      // the student (connected to teacher 127.0.0.1:47813 in the mock) builds the full address itself
+      const HOST = "http://127.0.0.1:47813/f/";
+      if (media) {
+        await student("paired");
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        await emit("cmd", media);
+        await waitFor(`document.querySelector(".s-media video")`, "student media view");
+        const src = await evaluate(`document.querySelector(".s-media video").src`);
+        item("student plays the media from its own teacher address", src.startsWith(HOST), src);
+      }
+      if (oral) {
+        await student("paired");
+        await waitFor(`document.querySelector(".s-panel")`, "student panel");
+        await evaluate(`(() => { const A = window.Audio; window.__audio = []; window.Audio = function (u) { window.__audio.push(u); return new A(u); }; })()`);
+        await emit("cmd", oral);
+        await waitFor(`window.__audio.length`, "question audio");
+        const src = await evaluate(`window.__audio[0]`);
+        item("student plays the oral question from its own teacher address", src.startsWith(HOST), src);
+      }
+    });
+
+    // regression: a question audio that could not load left the student on the oral view without ever recording
+    await runCase("33 oral exam: a question that fails to load still starts the recording, once", async () => {
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      // a source that cannot play: an error event and no ended event; play() itself never settles (like a stalled load)
+      await evaluate(`(() => { const A = window.Audio; window.Audio = function (u) { const a = new A(); a.play = () => new Promise(() => {}); setTimeout(() => a.dispatchEvent(new Event("error")), 300); return a; }; })()`);
+      const c0 = await evaluate(`window.__calls.length`);
+      await emit("cmd", { t: "view", v: "oral", id: 7, url: "/f/t/missing.mp3", secs: 60 });
+      await waitFor(`document.querySelector(".s-oral")`, "oral view");
+      await sleep(1500);
+      const n = await evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "rec_start").length`);
+      item("recording starts after the load error", n >= 1, `${n} rec_start`);
+      item("…exactly once", n === 1, `${n} rec_start`, await shot("33 oral after load error"));
+      // a real failing url too: the browser's own error plus play() rejecting must still give one recording
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      const c1 = await evaluate(`window.__calls.length`);
+      await emit("cmd", { t: "view", v: "oral", id: 8, url: "/f/t/missing.mp3", secs: 60 });
+      await sleep(1500);
+      const m = await evaluate(`window.__calls.slice(${c1}).filter((c) => c.cmd === "rec_start").length`);
+      item("a real 404 question: one rec_start (error and play() rejection don't both record)", m === 1, `${m} rec_start`);
+    });
+
+    // regression: in the column card (align-items:flex-start) the level meter shrank to width 0 while recording
+    await runCase("34 oral exam: the level meter is visible while recording", async () => {
+      await student("paired");
+      await waitFor(`document.querySelector(".s-panel")`, "student panel");
+      await evaluate(`(() => { const A = window.Audio; window.Audio = function () { const a = new A(); a.play = () => new Promise(() => {}); setTimeout(() => a.dispatchEvent(new Event("error")), 100); return a; }; })()`);
+      await emit("cmd", { t: "view", v: "oral", id: 9, url: "/f/t/q.mp3", secs: 60 });
+      await waitFor(`document.querySelector(".s-oral .s-card.col .vu")`, "recording card with a level meter");
+      const r = await evaluate(`(() => { const v = document.querySelector(".s-oral .s-card.col .vu"); return { vu: v.getBoundingClientRect().width, card: v.closest(".s-card").getBoundingClientRect().width }; })()`);
+      item("level meter spans the recording card", r.vu > r.card / 2, `vu ${Math.round(r.vu)}px of card ${Math.round(r.card)}px`, await shot("34 oral level meter"));
+    });
+
+    // regression: a USB block stayed on the student PC forever; now the student lifts it when the class ends, so the
+    // teacher keeps the policy per PC and sends it again when that PC joins
+    await runCase("35 device control: kept per PC and sent again on join", async () => {
+      const dlg = `document.querySelector("[role=dialog]")`;
+      const label = (text, i = 0) => `[...${dlg}.querySelectorAll("fieldset")[${i}].querySelectorAll("label")].find((l) => l.textContent.trim() === ${JSON.stringify(text)}).querySelector("input")`;
+      const devSent = (c0) => evaluate(`window.__calls.slice(${c0}).filter((c) => c.cmd === "send" && c.args.msg?.t === "device").map((c) => ({ ids: c.args.ids, msg: c.args.msg }))`);
+      const rejoin = async (...ids) => {
+        for (const id of ids) await emit("student", { ev: "leave", id });
+        await sleep(150);
+        const c0 = await evaluate(`window.__calls.length`);
+        for (const id of ids) await emit("student", { ev: "join", ...STUDENTS.find((s) => s.id === id) });
+        await sleep(400);
+        return devSent(c0);
+      };
+      const apply = async (usb) => {
+        await click(tool("Device Control"));
+        await waitFor(btn("Apply", dlg), "Device Control dialog");
+        await click(label(usb));
+        await click(btn("OK", dlg));
+        await sleep(300);
+      };
+      await teacher(); // s03 selected
+      await apply("Forbid");
+      const layout = await evaluate(`window.__calls.filter((c) => c.cmd === "cfg_set" && c.args.patch.layout).pop()?.args.patch.layout`);
+      item("policy stored on the selected PC only", layout?.s03?.device?.usb === "forbid" && !Object.entries(layout ?? {}).some(([id, l]) => id !== "s03" && l.device),
+        JSON.stringify(Object.fromEntries(Object.entries(layout ?? {}).filter(([, l]) => l.device))));
+      let sent = await rejoin("s03", "s04");
+      item("rejoin of that PC gets its policy again, the other PC gets none",
+        sent.length === 1 && sent[0].ids.join() === "s03" && sent[0].msg.usb === "forbid" && sent[0].msg.cdrom === true, JSON.stringify(sent));
+      // an open policy is not resent: nothing to restore
+      await waitFor(`document.querySelectorAll(".tile.sel").length === 1`, "s03 still selected");
+      await apply("Allow");
+      sent = await rejoin("s03");
+      item("after Allow, a rejoin sends no device message", sent.length === 0, JSON.stringify(sent));
+    });
   } finally {
     await cleanup(browserWs);
   }

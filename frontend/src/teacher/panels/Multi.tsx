@@ -16,7 +16,7 @@ function GroupCard({ i, g, live, onChange }: { i: number; g: Grp; live: boolean;
   return (
     <div className="card" style={{ background: "#111827", color: "#e5e7eb", borderColor: "#111827" }}>
       <div className="row"><b>{t("grp.groupN", { n: i + 1 })}</b><span className="ellipsis grow muted">{g.file?.name ?? t("mb.noFile")}</span><span className="chip">{t("mb.nStudents", { count: g.ids.length })}</span></div>
-      <div className="row">
+      <div className="row wrap">
         <button className="btn sm" disabled={live} onClick={async () => { const f = await chooseMedia(); if (f) onChange({ ...g, file: f }); }}><FolderOpen size={13} />{t("ot.browse")}</button>
         <button className="btn sm" disabled={live} onClick={() => {
           const ids = targets(true);
@@ -24,9 +24,9 @@ function GroupCard({ i, g, live, onChange }: { i: number; g: Grp; live: boolean;
           onChange({ ...g, ids });
         }}><UserPlus size={13} />{t("mb.specify")}</button>
         <button className="btn sm ghost" disabled={!g.file} onClick={() => setPreview(!preview)}>{preview ? t("mb.hide") : t("mb.preview")}</button>
-        {live && <button className={"btn sm" + (join ? " on" : "")} onClick={() => { setJoin(!join); setPreview(true); }}><Headphones size={13} />{t("mb.join")}</button>}
+        {live && g.file && <button className={"btn sm" + (join ? " on" : "")} onClick={() => { setJoin(!join); setPreview(true); }}><Headphones size={13} />{t("mb.join")}</button>}
       </div>
-      {(preview || live) && g.file && <MediaPlayer src={teacherSrc(g.file)} height={preview ? 230 : 96} muted={live && !join} apiRef={sync.ref} />}
+      {(preview || live) && g.file && <MediaPlayer src={teacherSrc(g.file)} height={preview ? 230 : 96} muted={live && !join} apiRef={sync.ref} autoPlay={live} />}
     </div>
   );
 }
@@ -48,9 +48,8 @@ export function MultiPanel() {
     return () => window.removeEventListener("lanlab-stop", stop);
   });
   const start = () => {
-    const ready = groups.filter((g) => g.file && g.ids.length);
-    if (!ready.length) return toast(t("mb.giveFile"), true);
-    ready.forEach((g, i) => send(g.ids, { t: "view", v: "media", url: studentSrc(g.file!), video: isVideo(g.file!.name), full: isVideo(g.file!.name), title: t("mb.groupTitle", { n: i + 1, name: g.file!.name }), autoplay: true }));
+    if (!groups.some((g) => g.file && g.ids.length)) return toast(t("mb.giveFile"), true);
+    groups.forEach((g, i) => g.file && g.ids.length && send(g.ids, { t: "view", v: "media", url: studentSrc(g.file!), video: isVideo(g.file!.name), full: isVideo(g.file!.name), title: t("mb.groupTitle", { n: i + 1, name: g.file!.name }), autoplay: true }));
     setLive(true);
   };
   return (

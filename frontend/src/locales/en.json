@@ -63,10 +63,10 @@
   "tool.nettest": "Network test",
   "tool.updateStudents": "Update students",
   "tool.uninstall": "Remote uninstall",
-  "tb.uninstallQ_one": "Remove LanLab Student from {count} computer? It stops auto-starting and quits; you must reinstall to bring it back.",
-  "tb.uninstallQ_other": "Remove LanLab Student from {count} computers? They stop auto-starting and quit; you must reinstall to bring them back.",
-  "tb.uninstallQ_few": "Remove LanLab Student from {count} computers? They stop auto-starting and quit; you must reinstall to bring them back.",
-  "tb.uninstallQ_many": "Remove LanLab Student from {count} computers? They stop auto-starting and quit; you must reinstall to bring them back.",
+  "tb.uninstallQ_one": "Remove {count} computer from the classroom? It disconnects and does not come back until you add it again with “Add computers”. LanLab Student stays installed.",
+  "tb.uninstallQ_other": "Remove {count} computers from the classroom? They disconnect and do not come back until you add them again with “Add computers”. LanLab Student stays installed.",
+  "tb.uninstallQ_few": "Remove {count} computers from the classroom? They disconnect and do not come back until you add them again with “Add computers”. LanLab Student stays installed.",
+  "tb.uninstallQ_many": "Remove {count} computers from the classroom? They disconnect and do not come back until you add them again with “Add computers”. LanLab Student stays installed.",
   "tb.lockText": "Eyes on the teacher, please.",
   "tb.aria": "Teaching tools",
   "tb.about": "About",
@@ -529,6 +529,8 @@
   "oe.teacherVoice": "Teacher's voice (broadcast)",
   "oe.saveTo": "Save answers to",
   "oe.tip": "Tip text shown to students",
+  "oe.pickFile": "Choose the question's media file first (folder button above the player), or pick “Teacher's voice”.",
+  "oe.help": "1. Test record: students read a sentence and hear themselves, to check the microphone.\n2. Choose the question: a media file (folder button on the player) or your own voice.\n3. Exam begins: students hear the question, then their answer is recorded. They press “Hand in now”, or it stops by the timer or when you press “End and collect”.\n4. Answers appear on the left — click one to listen.",
   "oe.sentence": "Test record sentence",
   "st2.addFirst": "Add materials first",
   "sl.started_one": "Self-learning started on {count} computer",
@@ -988,5 +990,6 @@
   "lg.none": "No licenses issued yet",
   "lg.count": "{n} issued · list stored in licenses.json next to the key",
   "lg.closeKey": "Close key",
-  "sp.about": "LanLab Student {v} — {host} · Seller: {name} · {web} · {email} · {phone}"
+  "sp.about": "LanLab Student {v} — {host} · Seller: {name} · {web} · {email} · {phone}",
+  "err.noMic": "No microphone found — plug one in and try again"
 }

@@ -3,7 +3,7 @@ import { BellRing, Circle, Crown, MessageSquare, Mic, MonitorUp, Send, Square, X
 import { invoke, pickFile } from "../shared/tauri";
 import { letter } from "../shared/exam";
 import { toast, useInterval } from "../shared/ui";
-import { S, set, st, toTeacher } from "./state";
+import { recStart, S, set, st, toTeacher } from "./state";
 import { t } from "../shared/i18n";
 
 /** Pop-ups that can appear over any view. */
@@ -113,7 +113,7 @@ function Quiz() {
                 setRec(null);
                 invoke("upload", { path: p, kind: "Exercise", meta: {} }).then(() => setSent(true), (e) => toast(String(e), true));
               }}><Square size={14} />{t("so.stopSend")}</button>
-                : <button className="btn" onClick={async () => setRec(await invoke<string>("rec_start", { name: `exercise-${Date.now()}.wav` }).catch(() => null))}><Circle size={14} />{t("so.recAnswer")}</button>}
+                : <button className="btn" onClick={async () => setRec(await recStart(`exercise-${Date.now()}.wav`))}><Circle size={14} />{t("so.recAnswer")}</button>}
             </div>
           )}
       </Pop>
@@ -121,18 +121,21 @@ function Quiz() {
   );
 }
 
+/** What the student last signed in as, so the next roll call or sign-in starts from it. */
+const me = { name: "", sid: "" };
+
 function RollCall() {
   const r = S.use((s) => s.rollcall);
   const svc = S.use((s) => s.svc);
   const [name, setName] = useState("");
   const [sid, setSid] = useState("");
-  useEffect(() => setName(svc?.name ?? ""), [r]);
+  useEffect(() => { setName(me.name || svc?.name || ""); setSid(me.sid); }, [r]);
   useInterval(() => r && Date.now() - r.at > r.secs * 1000 && set({ rollcall: null }), r ? 1000 : null);
   if (!r) return null;
   return (
     <div className="s-modal">
       <Pop title={t("so.rollcall")}>
-        <form className="col" onSubmit={(e) => { e.preventDefault(); toTeacher({ t: "rollcall", name, sid }); toTeacher({ t: "login", name, sid }); set({ rollcall: null }); }}>
+        <form className="col" onSubmit={(e) => { e.preventDefault(); Object.assign(me, { name, sid }); toTeacher({ t: "rollcall", name, sid }); toTeacher({ t: "login", name, sid }); set({ rollcall: null }); }}>
           <label className="field">{t("st.name")}<input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></label>
           <label className="field">{t("dl.sid")}<input className="input" value={sid} onChange={(e) => setSid(e.target.value)} /></label>
           <button className="btn" disabled={!name.trim()}>{t("so.here")}</button>
@@ -144,13 +147,14 @@ function RollCall() {
 
 function Logon() {
   const on = S.use((s) => s.logon);
-  const [name, setName] = useState(st().svc?.name ?? "");
+  const [name, setName] = useState("");
   const [sid, setSid] = useState("");
+  useEffect(() => { if (on) { setName(me.name || st().svc?.name || ""); setSid(me.sid); } }, [on]);
   if (!on) return null;
   return (
     <div className="s-modal">
       <Pop title={t("so.signIn")} onClose={() => set({ logon: false })}>
-        <form className="col" onSubmit={(e) => { e.preventDefault(); toTeacher({ t: "login", name, sid }); set({ logon: false, offline: false }); }}>
+        <form className="col" onSubmit={(e) => { e.preventDefault(); Object.assign(me, { name, sid }); toTeacher({ t: "login", name, sid }); set({ logon: false, offline: false }); }}>
           <label className="field">{t("st.name")}<input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></label>
           <label className="field">{t("dl.sid")}<input className="input" value={sid} onChange={(e) => setSid(e.target.value)} /></label>
           <button className="btn" disabled={!name.trim()}>{t("app.signIn")}</button>

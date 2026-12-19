@@ -1,4 +1,4 @@
-# Push a tag v* to build both installers on Windows and Ubuntu, sign them with the vendor key, write latest.json,
+# Push a tag v* to build the installers (Windows setup.exe + MSI, Ubuntu deb, Arch pkg.tar.zst), sign them with the vendor key, write latest.json,
 # and publish them here and in atasanbratan/lanlab-releases (what teacher apps check for updates). See RELEASING.md.
 name: release
 on:
@@ -55,7 +55,7 @@ jobs:
         run: |
           mkdir out
           # GitHub turns spaces in asset names into dots; use dashes so latest.json URLs are predictable
-          for f in dist/*/*.exe dist/*/*.deb; do cp "$f" "out/$(basename "$f" | tr ' ' '-')"; done
+          for f in dist/*/*.exe dist/*/*.msi dist/*/*.deb dist/*.pkg.tar.zst; do cp "$f" "out/$(basename "$f" | tr ' ' '-')"; done
           ls -l out
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }

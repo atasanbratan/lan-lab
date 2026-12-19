@@ -115,15 +115,17 @@ table.grid tbody tr { cursor: default; }
 
 /* ---------- media ---------- */
 .player { background: #0d0f13; border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; }
-.player .screen { position: relative; flex: 1; min-height: 120px; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, #2a2f3a, #0d0f13); }
-.player video { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* min-height 0: audio players are ~90px tall and the control bar must still fit */
+.player .screen { position: relative; flex: 1; min-height: 0; overflow: hidden; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, #2a2f3a, #0d0f13); }
+/* absolute: in Chromium (Windows WebView2) a grid-placed video grows the row to its own height and, being its own layer, covers the controls */
+.player video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .player .empty { color: #6b7385; display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.player .bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: #151820; color: #cfd5e2; }
+.player .bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: #151820; color: #cfd5e2; }
 .player .bar button { width: 30px; height: 30px; border-radius: 50%; border: 0; background: #262b36; color: #fff; display: grid; place-items: center; cursor: pointer; }
 .player .bar button:hover { background: var(--blue-600); }
 .player .bar button.lit { background: var(--warn); }
 .player input[type="range"] { accent-color: #f59e0b; }
-.player .seek { width: 100%; height: 4px; accent-color: var(--blue-500); margin: 0; display: block; }
+.player .seek { flex: none; width: 100%; height: 4px; accent-color: var(--blue-500); margin: 0; display: block; }
 .time { font-variant-numeric: tabular-nums; font-size: 12px; }
 canvas.wave { width: 100%; height: 100%; display: block; }
 
@@ -132,7 +134,7 @@ canvas.wave { width: 100%; height: 100%; display: block; }
 .toast { background: #111827; color: #fff; padding: 10px 14px; border-radius: 10px; box-shadow: var(--shadow); max-width: 380px; animation: pop .15s; pointer-events: auto; }
 .toast.err { background: var(--bad); }
 
-.vu { height: 6px; border-radius: 3px; background: #e5e9f0; overflow: hidden; }
+.vu { align-self: stretch; height: 6px; border-radius: 3px; background: #e5e9f0; overflow: hidden; }
 .vu > div { height: 100%; background: linear-gradient(90deg, #22c55e, #eab308 70%, #ef4444); transition: width .08s linear; }
 .progress { height: 8px; border-radius: 4px; background: #e5e9f0; overflow: hidden; }
 .progress > div { height: 100%; background: var(--blue-600); transition: width .2s; }
